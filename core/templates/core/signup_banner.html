@@ -1,0 +1,51 @@
+{# Home page only, and only while a Wednesday Draft signup form is open. #}
+{% if draft_signup_url %}
+<style>
+  .signup-banner-wrapper { padding: 16px 16px 0; }
+  .signup-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 16px 22px;
+    background: #8b1a1a;
+    color: #fff;
+    border-radius: 8px;
+  }
+  .signup-banner-text { flex: 1 1 260px; margin: 0; font-size: 1.05rem; line-height: 1.4; color: #fff; }
+  .signup-banner-text strong { display: block; font-size: 1.25rem; color: #fff; }
+  a.signup-banner-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 10px 26px;
+    background: #fff;
+    color: #8b1a1a;
+    font-weight: 700;
+    font-size: 1rem;
+    border-radius: 4px;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  a.signup-banner-button:hover,
+  a.signup-banner-button:focus { background: #f4ede4; color: #6e1414; }
+  a.signup-banner-button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  @media (max-width: 767px) {
+    .signup-banner { padding: 14px 16px; }
+    a.signup-banner-button { flex: 1 1 100%; }
+  }
+</style>
+<div class="signup-banner-wrapper">
+  <div class="signup-banner">
+    <p class="signup-banner-text">
+      <strong>{{ draft_signup_label }} Wednesday Draft League</strong>
+      Signups are open. Played before? It takes under a minute.
+    </p>
+    <a class="signup-banner-button" href="{{ draft_signup_url }}">Sign up</a>
+  </div>
+</div>
+{% endif %}

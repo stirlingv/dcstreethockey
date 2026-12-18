@@ -28,7 +28,7 @@ def homepage_logo(request):
 
 
 def draft_signup_url(request):
-    """Provides the signup URL for the currently open draft season, or None."""
+    """The signup URL and season name for the open draft season, or None."""
     result = cache.get(_DRAFT_SIGNUP_CACHE_KEY)
     if result is None:
         session = (
@@ -37,7 +37,13 @@ def draft_signup_url(request):
             .first()
         )
         url = reverse("draft_signup", args=[session.season_id]) if session else None
-        result = {"draft_signup_url": url}
+        # "Spring 2027", for the home page banner.
+        label = (
+            f"{session.season.get_season_type_display()} {session.season.year}"
+            if session
+            else ""
+        )
+        result = {"draft_signup_url": url, "draft_signup_label": label}
         cache.set(_DRAFT_SIGNUP_CACHE_KEY, result, _DRAFT_SIGNUP_TTL)
     return result
 

@@ -31,19 +31,37 @@ SETUP → DRAW → ACTIVE ↔ PAUSED → COMPLETE
 
 ## Pre-draft checklist (new season)
 
-### 1. Create the Season
-In Django admin: **Leagues → Seasons → Add Season**
-- Set `year`, `season_type` (3 = Wednesday Draft), `is_current_season = True`
-- Unmark the previous season's `is_current_season`
+### 1. Open signups (creates the season too)
+On the admin home page, **Wednesday Draft Signups → Open signups for next season**
+(or **Wednesday Draft → Setup Draft → Open Signups for Next Season**). Confirm the
+suggested season and year and click **Open Signups**. This creates the `Season` if
+needed and its `DraftSession` with `signups_open=True`. Do not create the season by
+hand, and never touch `is_current_season`: nothing reads it, and the site works out
+the current season from the schedule (`leagues/seasons.py`).
 
-### 2. Open signups
-In Django admin: **Draft → Draft Sessions → Add Draft Session**
-- Link to the new season
-- Set `signups_open = True`
-- Share the signup URL: `/draft/signup/<season_pk>/`
+### 2. Share the link
+The draft session page opens with a panel holding the full signup link, a
+ready-to-paste announcement, **Copy <last season> players' emails** (leaves out
+anyone already signed up, so it doubles as a reminder list) and **Close signups**.
+The admin home page shows the running count and the same Close / Reopen buttons.
+Signups can be reopened until positions are drawn.
+
+Returning players type their email on the signup form and get a short form filled
+in from their latest earlier signup (`leagues/signups.py`): positions and shirt size
+are preselected and can be changed, and the phone box shows `xxx-xxx-0143`, which
+keeps the number on file unless they type over it. The form is public, so the full
+phone number and the email on file are never sent to the browser.
+
+A signup from an email the league has never seen (no approved earlier signup, no
+`Player` record) is saved with `is_approved=False` and stays off the draft board and
+out of the draft pool. The admin home page lists these under **Wednesday Draft
+Signups** with **Approve** and **Remove** buttons. Set `DRAFT_SIGNUP_NOTIFY_EMAIL`
+on Render (plus the `EMAIL_HOST` settings) to email the commissioner when one arrives.
+While signups are open the public home page shows a banner linking to the form.
 
 ### 3. Link signups to Player records
-After signups close, match each `SeasonSignup` to an existing `Player`:
+The signup form links each `SeasonSignup` to a `Player` (by name, then email) and
+sets `is_returning` from Wednesday Draft roster history. For the ones it missed:
 - Admin: **Draft → Season Signups** — set the `linked_player` FK for each
 - New players need a `Player` record created first
 - The `import_draft_signups` management command can bulk-import from a CSV:

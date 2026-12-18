@@ -311,12 +311,21 @@ if (
 GOALIE_CZAR_NAME = os.environ.get("GOALIE_CZAR_NAME", "John Romps")
 GOALIE_CZAR_EMAIL = os.environ.get("GOALIE_CZAR_EMAIL", "")
 
+# Wednesday Draft signups: where to send "a new player is waiting for
+# approval" emails. Blank (the default) sends nothing; the admin home page
+# shows who is waiting either way.
+DRAFT_SIGNUP_NOTIFY_EMAIL = os.environ.get("DRAFT_SIGNUP_NOTIFY_EMAIL", "")
+
+# The public signup form's spam checks (hidden field, minimum time on the
+# page, per-visitor limits). Tests that aren't about them switch this off.
+SIGNUP_BOT_CHECKS = True
+
 # Outgoing email is off unless EMAIL_HOST is set, in which case mail goes out
 # over SMTP (Gmail: smtp.gmail.com with an app password). Without a host the
 # console backend just logs, so nothing is ever attempted against localhost.
-# The only sender today is the goalie coordinator notification above, which
-# is sent fail-silently with this timeout so a slow mail server can't stall
-# a board post.
+# The only senders are the goalie coordinator notification and the new
+# draft signup notification above. Both are sent fail-silently with this
+# timeout so a slow mail server can't stall a page.
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
 EMAIL_BACKEND = (
     "django.core.mail.backends.smtp.EmailBackend"

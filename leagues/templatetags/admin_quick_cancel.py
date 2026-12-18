@@ -5,11 +5,23 @@ from datetime import date, timedelta
 from django import template
 from django.db.models import Count, F, Q, Sum
 from django.template.loader import render_to_string
+from django.templatetags.static import static
 from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.http import urlencode
 
-from leagues.models import Division, MatchUp, Season, Stat, Team, Team_Stat, Week
+from leagues import signups as signup_tools
+from leagues.models import (
+    Division,
+    DraftSession,
+    MatchUp,
+    Season,
+    SeasonSignup,
+    Stat,
+    Team,
+    Team_Stat,
+    Week,
+)
 from leagues.results import game_result, standings_from_games
 from leagues.seasons import active_season_ids
 from leagues.templatetags.helpers import team_record
@@ -69,6 +81,116 @@ def _stats_entry_widget_tag(context):
     return _render_section(
         "admin/stats_entry_widget.html", stats_entry_widget, context, "Enter Stats"
     )
+
+
+@register.simple_tag(takes_context=True, name="draft_signups_widget")
+def _draft_signups_widget_tag(context):
+    return _render_section(
+        "admin/draft_signups_widget.html",
+        draft_signups_widget,
+        context,
+        "Wednesday Draft Signups",
+    )
+
+
+def draft_signups_widget(context=None):
+    """Where Wednesday Draft signups stand, with the one button that fits.
+
+    state is one of:
+      "open"      a signup form is live: counts, copy link, close
+      "closed"    signups were closed before the draft: reopen
+      "drafting"  the latest draft has started but isn't finalized
+      "offer"     nothing in progress: open signups for the next season
+      None        the user can't manage drafts, so the section is hidden
+    """
+    context = context or {}
+    request = context.get("request")
+    user = getattr(request, "user", None)
+    if user is not None and not user.has_perm("leagues.change_draftsession"):
+        return {"state": None}
+
+    sessions = DraftSession.objects.select_related("season").order_by(
+        "-season__year", "-season__season_type"
+    )
+    session = sessions.filter(signups_open=True).first()
+    if session is None:
+        latest = sessions.first()
+        if latest is None or latest.finalized_at:
+            return {
+                "state": "offer",
+                "start_url": reverse("admin:leagues_draftsession_start_signups"),
+            }
+        session = latest
+
+    if session.signups_open:
+        state = "open"
+    elif session.state == DraftSession.STATE_SETUP:
+        state = "closed"
+    else:
+        state = "drafting"
+
+    season = session.season
+    path = signup_tools.signup_path(season)
+    return {
+        "state": state,
+        "season_label": signup_tools.season_label(season),
+        "signup_count": signup_tools.approved(season.signups).count(),
+        "goalie_count": signup_tools.approved(season.signups)
+        .filter(primary_position=SeasonSignup.POSITION_GOALIE)
+        .count(),
+        **_waiting_signups(season),
+        "signup_url": request.build_absolute_uri(path) if request else path,
+        "signups_url": "{}?season__id__exact={}".format(
+            reverse("admin:leagues_seasonsignup_changelist"), season.pk
+        ),
+        "session_url": reverse("admin:leagues_draftsession_change", args=[session.pk]),
+        "open_url": reverse(
+            "admin:leagues_draftsession_open_signups", args=[session.pk]
+        ),
+        "close_url": reverse(
+            "admin:leagues_draftsession_close_signups", args=[session.pk]
+        ),
+        "next_url": reverse("admin:index"),
+        "copy_script_url": static("admin/js/copy_emails.js"),
+        "csrf_token": context.get("csrf_token", ""),
+    }
+
+
+# How many waiting signups the home page lists before pointing at the full
+# list. A burst of junk must not turn the home page into a wall of rows.
+WAITING_SIGNUPS_SHOWN = 8
+
+
+def _waiting_signups(season):
+    """New players waiting for the commissioner's approval, oldest first."""
+    waiting = signup_tools.pending(season.signups).select_related("linked_player")
+    count = waiting.count()
+    rows = []
+    for signup in waiting.order_by("submitted_at", "pk")[:WAITING_SIGNUPS_SHOWN]:
+        rows.append(
+            {
+                "name": signup.full_name,
+                "email": signup.email,
+                "position": signup.get_primary_position_display(),
+                # The form matched the name to a player, but the email is one
+                # we've never seen. Worth a glance: names are public.
+                "matched_player": signup.linked_player,
+                "approve_url": reverse(
+                    "admin:leagues_seasonsignup_approve", args=[signup.pk]
+                ),
+                "remove_url": reverse(
+                    "admin:leagues_seasonsignup_remove_waiting", args=[signup.pk]
+                ),
+            }
+        )
+    return {
+        "waiting": rows,
+        "waiting_count": count,
+        "waiting_more": max(count - len(rows), 0),
+        "waiting_url": "{}?season__id__exact={}&is_approved__exact=0".format(
+            reverse("admin:leagues_seasonsignup_changelist"), season.pk
+        ),
+    }
 
 
 def quick_cancel_widget(context):

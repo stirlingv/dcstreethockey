@@ -68,6 +68,7 @@ from leagues.models import (
     reset_goalie_statuses,
 )
 from leagues.goalie_board import confirm_offer, link_offer_player
+from leagues import signups as signup_tools
 import json
 import logging
 from datetime import timedelta, date
@@ -2919,10 +2920,12 @@ class SeasonSignupAdmin(admin.ModelAdmin):
         "confirmed_captain",
         "is_returning",
         "linked_player",
+        "is_approved",
         "submitted_at",
     )
     list_filter = (
         SignupSeasonFilter,
+        "is_approved",
         "primary_position",
         BackupGoalieFilter,
         CaptainInterestMultiFilter,
@@ -2965,6 +2968,7 @@ class SeasonSignupAdmin(admin.ModelAdmin):
             "Commissioner",
             {
                 "fields": (
+                    "is_approved",
                     "is_returning",
                     "linked_player",
                     "confirmed_captain",
@@ -3028,7 +3032,105 @@ class SeasonSignupAdmin(admin.ModelAdmin):
         else:
             session.teams.filter(captain=obj).delete()
 
-    actions = ["export_roster_csv", "copy_emails"]
+    actions = ["approve_signups", "export_roster_csv", "copy_emails"]
+
+    @admin.action(description="Approve selected signups")
+    def approve_signups(self, request, queryset):
+        waiting = list(queryset.filter(is_approved=False).select_related("season"))
+        queryset.filter(is_approved=False).update(is_approved=True)
+        self._refresh_boards({signup.season_id for signup in waiting})
+        count = len(waiting)
+        self.message_user(
+            request,
+            f"{count} signup{'' if count == 1 else 's'} approved."
+            if count
+            else "Those signups were already approved.",
+            messages.SUCCESS if count else messages.INFO,
+        )
+
+    def _refresh_boards(self, season_ids):
+        """Show newly approved players on any draft board that's open."""
+        from leagues.draft_views import _broadcast_state_change
+
+        for session in DraftSession.objects.filter(season_id__in=season_ids):
+            try:
+                _broadcast_state_change(session)
+            except Exception:  # a board refresh must never block an approval
+                logger.exception("Could not refresh the draft board")
+
+    def get_urls(self):
+        urls = super().get_urls()
+        custom = [
+            path(
+                "<int:pk>/approve/",
+                self.admin_site.admin_view(self.approve_view),
+                name="leagues_seasonsignup_approve",
+            ),
+            path(
+                "<int:pk>/remove-waiting/",
+                self.admin_site.admin_view(self.remove_waiting_view),
+                name="leagues_seasonsignup_remove_waiting",
+            ),
+        ]
+        return custom + urls
+
+    def _waiting_signup_action(self, request, pk, approve):
+        """Approve or remove one signup that is waiting for approval, from
+        the buttons on the admin home page. POST only."""
+        from django.http import HttpResponseNotAllowed
+        from django.utils.http import url_has_allowed_host_and_scheme
+
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        signup = get_object_or_404(SeasonSignup, pk=pk)
+        allowed = (
+            self.has_change_permission(request, signup)
+            if approve
+            else self.has_delete_permission(request, signup)
+        )
+        if not allowed:
+            raise PermissionDenied
+
+        name = signup.full_name
+        if signup.is_approved:
+            # Removing is only ever one click for someone still waiting. An
+            # approved signup is deleted from its own page, with a
+            # confirmation step.
+            self.message_user(
+                request,
+                f"{name} is already approved."
+                if approve
+                else f"{name} is already approved, so wasn't removed. Delete "
+                "an approved signup from the Season Signups list.",
+                messages.INFO if approve else messages.WARNING,
+            )
+        elif approve:
+            signup.is_approved = True
+            signup.save(update_fields=["is_approved"])
+            self._refresh_boards({signup.season_id})
+            self.message_user(
+                request,
+                f"{name} is approved and now shows on the draft board.",
+                messages.SUCCESS,
+            )
+        else:
+            signup.delete()
+            self.message_user(
+                request, f"{name}'s signup was removed.", messages.SUCCESS
+            )
+
+        next_url = request.POST.get("next", "")
+        if not url_has_allowed_host_and_scheme(
+            next_url, allowed_hosts={request.get_host()}
+        ):
+            next_url = reverse("admin:index")
+        return redirect(next_url)
+
+    def approve_view(self, request, pk):
+        return self._waiting_signup_action(request, pk, True)
+
+    def remove_waiting_view(self, request, pk):
+        return self._waiting_signup_action(request, pk, False)
 
     @admin.action(description="Copy email addresses")
     def copy_emails(self, request, queryset):
@@ -3129,6 +3231,25 @@ class SeasonSignupAdmin(admin.ModelAdmin):
                 signups = signups.exclude(
                     season__draft_session__finalized_at__isnull=False
                 )
+
+        waiting = signups.filter(is_approved=False).count()
+        if waiting and request.GET.get("is_approved__exact") != "0":
+            query = request.GET.copy()
+            query["is_approved__exact"] = "0"
+            self.message_user(
+                request,
+                format_html(
+                    "{} new signup{} waiting for approval. They stay off the "
+                    'draft board until approved. <a href="?{}">Show {}</a>, '
+                    "tick them, and choose \u201cApprove selected "
+                    "signups\u201d.",
+                    waiting,
+                    " is" if waiting == 1 else "s are",
+                    query.urlencode(),
+                    "it" if waiting == 1 else "them",
+                ),
+                _messages.WARNING,
+            )
 
         duplicates = (
             signups.values("season_id", "first_name", "last_name")
@@ -3464,6 +3585,21 @@ class DraftSessionAdmin(admin.ModelAdmin):
                 name="leagues_draftsession_start_signups",
             ),
             path(
+                "draft-setup/<int:pk>/open-signups/",
+                self.admin_site.admin_view(self.open_signups_view),
+                name="leagues_draftsession_open_signups",
+            ),
+            path(
+                "draft-setup/<int:pk>/close-signups/",
+                self.admin_site.admin_view(self.close_signups_view),
+                name="leagues_draftsession_close_signups",
+            ),
+            path(
+                "draft-setup/<int:pk>/invite-emails/",
+                self.admin_site.admin_view(self.invite_emails_view),
+                name="leagues_draftsession_invite_emails",
+            ),
+            path(
                 "<int:pk>/setup-teams/",
                 self.admin_site.admin_view(self.setup_teams_view),
                 name="leagues_draftsession_setup_teams",
@@ -3501,8 +3637,10 @@ class DraftSessionAdmin(admin.ModelAdmin):
 
         if request.method == "POST":
             chosen_ids = request.POST.getlist("captains")
-            chosen = session.season.signups.filter(pk__in=chosen_ids).exclude(
-                pk__in=existing_captain_ids
+            chosen = (
+                signup_tools.approved(session.season.signups)
+                .filter(pk__in=chosen_ids)
+                .exclude(pk__in=existing_captain_ids)
             )
 
             created, advisory = _create_draft_teams_for_captains(session, chosen)
@@ -3529,9 +3667,9 @@ class DraftSessionAdmin(admin.ModelAdmin):
             )
 
         signups = list(
-            session.season.signups.exclude(
-                captain_interest=SeasonSignup.CAPTAIN_NO
-            ).order_by("captain_interest", "last_name", "first_name")
+            signup_tools.approved(session.season.signups)
+            .exclude(captain_interest=SeasonSignup.CAPTAIN_NO)
+            .order_by("captain_interest", "last_name", "first_name")
         )
         # Yes / overdue are pre-checked; "only if you can't find 8" is offered
         # but left unchecked so it stays a deliberate choice.
@@ -3558,7 +3696,7 @@ class DraftSessionAdmin(admin.ModelAdmin):
             "session": session,
             "candidates": candidates,
             "existing_count": len(existing_captain_ids),
-            "total_signups": session.season.signups.count(),
+            "total_signups": signup_tools.approved(session.season.signups).count(),
             "pending_emails": pending_emails,
             "confirmed_emails": confirmed_emails,
         }
@@ -3596,8 +3734,7 @@ class DraftSessionAdmin(admin.ModelAdmin):
             existing = DraftSession.objects.filter(season=season).first()
             if existing:
                 if not existing.signups_open:
-                    existing.signups_open = True
-                    existing.save(update_fields=["signups_open"])
+                    signup_tools.set_signups_open(existing, True)
                     note = "Signups reopened for the existing draft session."
                 else:
                     note = "This season already has an open draft session."
@@ -3606,8 +3743,8 @@ class DraftSessionAdmin(admin.ModelAdmin):
                     format_html(
                         '{} Signup link: <a href="{}" target="_blank">{}</a>',
                         note,
-                        f"/draft/signup/{season.pk}/",
-                        f"/draft/signup/{season.pk}/",
+                        signup_tools.signup_path(season),
+                        request.build_absolute_uri(signup_tools.signup_path(season)),
                     ),
                     messages.WARNING,
                 )
@@ -3620,16 +3757,18 @@ class DraftSessionAdmin(admin.ModelAdmin):
                 signups_open=True,
                 state=DraftSession.STATE_SETUP,
             )
-            signup_path = f"/draft/signup/{season.pk}/"
+            signup_tools.clear_menu_cache()
+            signup_path = signup_tools.signup_path(season)
             self.message_user(
                 request,
                 format_html(
-                    "Signups are open for {}{}. Share this link: "
+                    "Signups are open for {}{}. The link and a ready-made "
+                    "announcement are below: "
                     '<a href="{}" target="_blank"><strong>{}</strong></a>',
                     season,
                     "" if season_created else " (existing season reused)",
                     signup_path,
-                    signup_path,
+                    request.build_absolute_uri(signup_path),
                 ),
                 messages.SUCCESS,
             )
@@ -3653,6 +3792,147 @@ class DraftSessionAdmin(admin.ModelAdmin):
             "latest_session": latest,
         }
         return TemplateResponse(request, "admin/leagues/start_signups.html", context)
+
+    def _toggle_signups(self, request, pk, is_open):
+        """Open or close a draft's signup form. POST only, so a link, a
+        crawler or a chat app's link preview can never flip it."""
+        from django.http import HttpResponseNotAllowed
+        from django.utils.http import url_has_allowed_host_and_scheme
+
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        session = get_object_or_404(
+            DraftSession.objects.select_related("season"), pk=pk
+        )
+        if not self.has_change_permission(request, session):
+            raise PermissionDenied
+
+        label = signup_tools.season_label(session.season)
+        if is_open and session.state != DraftSession.STATE_SETUP:
+            self.message_user(
+                request,
+                f"The {label} draft has already started, so signups can't be "
+                "reopened. Add a late signup from the commissioner board "
+                "instead.",
+                messages.ERROR,
+            )
+        elif session.signups_open == is_open:
+            self.message_user(
+                request,
+                f"{label} signups are already {'open' if is_open else 'closed'}.",
+                messages.INFO,
+            )
+        else:
+            signup_tools.set_signups_open(session, is_open)
+            if is_open:
+                text = f"{label} signups are open again."
+            else:
+                text = (
+                    f"{label} signups are closed. The public form now says "
+                    "signups are closed. You can reopen them any time before "
+                    "the draft."
+                )
+            self.message_user(request, text, messages.SUCCESS)
+
+        next_url = request.POST.get("next", "")
+        if not url_has_allowed_host_and_scheme(
+            next_url, allowed_hosts={request.get_host()}
+        ):
+            next_url = reverse("admin:index")
+        return redirect(next_url)
+
+    def open_signups_view(self, request, pk):
+        return self._toggle_signups(request, pk, True)
+
+    def close_signups_view(self, request, pk):
+        return self._toggle_signups(request, pk, False)
+
+    def invite_emails_view(self, request, pk):
+        """Email addresses of last season's players who haven't signed up for
+        this one yet, ready to paste into an email."""
+        from django.template.response import TemplateResponse
+
+        session = get_object_or_404(
+            DraftSession.objects.select_related("season"), pk=pk
+        )
+        previous, emails = signup_tools.emails_still_to_sign_up(session.season)
+        label = signup_tools.season_label(session.season)
+        if previous is None:
+            title = "Copy Last Season's Emails"
+            intro = "Nothing to copy yet."
+            empty_message = (
+                "There is no earlier draft season with signups to copy from."
+            )
+        else:
+            previous_label = signup_tools.season_label(previous)
+            title = f"{previous_label} players who haven't signed up for {label}"
+            count = len(emails)
+            intro = (
+                f"{count} email address{'' if count == 1 else 'es'}. Anyone "
+                f"who has already signed up for {label} is left out, so this "
+                "list is safe to reuse for a reminder."
+            )
+            empty_message = (
+                f"Everyone who signed up for {previous_label} has already "
+                f"signed up for {label}."
+            )
+        context = {
+            **self.admin_site.each_context(request),
+            "title": title,
+            "emails": emails,
+            "emails_joined": ", ".join(emails),
+            "count": len(emails),
+            "intro": intro,
+            "empty_message": empty_message,
+            "changelist_url": reverse(
+                "admin:leagues_draftsession_change", args=[session.pk]
+            ),
+            "back_label": f"Back to the {label} draft",
+        }
+        return TemplateResponse(
+            request, "admin/leagues/seasonsignup/copy_emails.html", context
+        )
+
+    change_form_template = "admin/leagues/draftsession/change_form.html"
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        extra_context = extra_context or {}
+        session = (
+            DraftSession.objects.select_related("season").filter(pk=object_id).first()
+        )
+        # The panel is about collecting signups, so it goes away once the
+        # draw has closed them for good.
+        if session is not None and session.state == DraftSession.STATE_SETUP:
+            extra_context["signup_share"] = self._signup_share(request, session)
+        return super().change_view(request, object_id, form_url, extra_context)
+
+    def _signup_share(self, request, session):
+        season = session.season
+        url = request.build_absolute_uri(signup_tools.signup_path(season))
+        previous = signup_tools.previous_draft_season(season)
+        return {
+            "session": session,
+            "season_label": signup_tools.season_label(season),
+            "is_open": session.signups_open,
+            "url": url,
+            "announcement": signup_tools.signup_announcement(season, url),
+            "signup_count": signup_tools.approved(season.signups).count(),
+            "waiting_count": signup_tools.pending(season.signups).count(),
+            "signups_url": "{}?season__id__exact={}".format(
+                reverse("admin:leagues_seasonsignup_changelist"), season.pk
+            ),
+            "previous_label": (signup_tools.season_label(previous) if previous else ""),
+            "invite_emails_url": reverse(
+                "admin:leagues_draftsession_invite_emails", args=[session.pk]
+            ),
+            "open_url": reverse(
+                "admin:leagues_draftsession_open_signups", args=[session.pk]
+            ),
+            "close_url": reverse(
+                "admin:leagues_draftsession_close_signups", args=[session.pk]
+            ),
+            "next_url": reverse("admin:leagues_draftsession_change", args=[session.pk]),
+        }
 
     def draft_setup_hub(self, request):
         from django.template.response import TemplateResponse
@@ -3753,7 +4033,7 @@ class DraftSessionAdmin(admin.ModelAdmin):
     )
 
     def signup_count(self, obj):
-        count = obj.season.signups.count()
+        count = signup_tools.approved(obj.season.signups).count()
         url = "{}?season__id__exact={}".format(
             reverse("admin:leagues_seasonsignup_changelist"), obj.season_id
         )
@@ -3829,6 +4109,16 @@ class DraftSessionAdmin(admin.ModelAdmin):
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
+        old_season_id = form.initial.get("season") if change else None
+        if old_season_id and old_season_id != obj.season_id:
+            moved = signup_tools.move_draft_to_season(obj, old_season_id)
+            self.message_user(
+                request,
+                f"This draft is now {signup_tools.season_label(obj.season)}. "
+                f"{moved} signup{'' if moved == 1 else 's'} moved with it, and "
+                "signup links that were already sent out still work.",
+                messages.SUCCESS,
+            )
         # Auto-create DraftRound entries when num_rounds is set/changed
         if obj.num_rounds > 0:
             existing_rounds = set(obj.rounds.values_list("round_number", flat=True))

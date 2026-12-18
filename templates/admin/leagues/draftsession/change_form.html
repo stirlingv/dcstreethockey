@@ -1,0 +1,136 @@
+{% extends "admin/change_form.html" %}
+{% load static %}
+
+{% block extrahead %}{{ block.super }}
+{% if signup_share %}
+{# copy_emails.js copies whatever text is in a button's data-emails attribute. #}
+<script src="{% static 'admin/js/copy_emails.js' %}"></script>
+<style>
+  .signup-share {
+    clear: both;
+    border: 1px solid var(--border-color, #ccc);
+    border-left: 4px solid #2f855a;
+    border-radius: 6px;
+    padding: 16px 20px;
+    margin: 0 0 20px;
+    background: var(--darkened-bg, #f8f8f8);
+    color: var(--body-fg, #333);
+    max-width: 760px;
+  }
+  .signup-share.is-closed { border-left-color: #b45309; }
+  .signup-share h2 {
+    margin: 0 0 4px;
+    padding: 0;
+    font-size: 16px;
+    background: none;
+    color: inherit;
+  }
+  .signup-share p { margin: 0 0 12px; font-size: 14px; line-height: 1.5; }
+  .signup-share label {
+    display: block;
+    font-weight: 600;
+    font-size: 13px;
+    margin: 14px 0 6px;
+  }
+  .signup-share-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+  .signup-share input[type="text"],
+  .signup-share textarea {
+    flex: 1 1 280px;
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 14px;
+    padding: 10px 12px;
+    min-height: 44px;
+    height: auto;
+  }
+  .signup-share textarea { font-family: inherit; line-height: 1.5; }
+  .signup-share .button,
+  .signup-share button {
+    height: 44px;
+    margin: 0;
+    padding: 0 16px;
+    font-size: 14px;
+    line-height: 1.2;
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    cursor: pointer;
+  }
+  .signup-share-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--hairline-color, #e8e8e8);
+  }
+  .signup-share-actions form { margin: 0; }
+  .signup-share .signup-share-quiet { background: #6b7280; }
+</style>
+{% endif %}
+{% endblock %}
+
+{% block object-tools %}
+{{ block.super }}
+{% if signup_share %}
+<div class="signup-share{% if not signup_share.is_open %} is-closed{% endif %}">
+  {% if signup_share.is_open %}
+    <h2>{{ signup_share.season_label }} signups are open</h2>
+    <p>
+      <a href="{{ signup_share.signups_url }}">{{ signup_share.signup_count }} player{{ signup_share.signup_count|pluralize }} signed up so far</a>.
+      Send people the link, or paste the announcement into an email or group chat.
+    </p>
+    {% if signup_share.waiting_count %}
+    <p>
+      <strong>{{ signup_share.waiting_count }} new player{{ signup_share.waiting_count|pluralize }} waiting for approval.</strong>
+      <a href="{{ signup_share.signups_url }}&amp;is_approved__exact=0">Review {{ signup_share.waiting_count|pluralize:"it,them" }}</a>
+    </p>
+    {% endif %}
+
+    <label for="signup-share-link">Signup link</label>
+    <div class="signup-share-row">
+      <input type="text" id="signup-share-link" readonly value="{{ signup_share.url }}"
+             onfocus="this.select()">
+      <button type="button" class="button default js-copy-emails"
+              data-emails="{{ signup_share.url }}">Copy link</button>
+    </div>
+
+    <label for="signup-share-announcement">Announcement</label>
+    <div class="signup-share-row">
+      <textarea id="signup-share-announcement" readonly rows="6"
+                onfocus="this.select()">{{ signup_share.announcement }}</textarea>
+    </div>
+    <div class="signup-share-row" style="margin-top:8px;">
+      <button type="button" class="button js-copy-emails"
+              data-emails="{{ signup_share.announcement }}">Copy announcement</button>
+    </div>
+
+    <div class="signup-share-actions">
+      {% if signup_share.previous_label %}
+      <a class="button" href="{{ signup_share.invite_emails_url }}">
+        Copy {{ signup_share.previous_label }} players' emails
+      </a>
+      {% endif %}
+      <form method="post" action="{{ signup_share.close_url }}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ signup_share.next_url }}">
+        <button type="submit" class="button signup-share-quiet">Close signups</button>
+      </form>
+    </div>
+  {% else %}
+    <h2>{{ signup_share.season_label }} signups are closed</h2>
+    <p>
+      <a href="{{ signup_share.signups_url }}">{{ signup_share.signup_count }} player{{ signup_share.signup_count|pluralize }} signed up</a>.
+      The public form tells visitors that signups are closed.
+    </p>
+    <div class="signup-share-actions" style="border-top:none;padding-top:0;margin-top:0;">
+      <form method="post" action="{{ signup_share.open_url }}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ signup_share.next_url }}">
+        <button type="submit" class="button default">Reopen signups</button>
+      </form>
+    </div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -192,6 +192,17 @@ def build_smoke_data():
         )
         for i, position in enumerate((CENTER, WING, DEFENSE, GOALIE))
     ]
+    # A new player waiting for the commissioner's approval, so the admin
+    # home page renders its "to approve" rows.
+    SeasonSignup.objects.create(
+        season=draft_season,
+        first_name="Waiting",
+        last_name="Player",
+        email="waiting@example.com",
+        primary_position=WING,
+        secondary_position=0,
+        is_approved=False,
+    )
     draft_teams = [
         DraftTeam.objects.create(
             session=draft,

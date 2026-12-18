@@ -50,6 +50,7 @@ All tests must pass before committing. The pre-commit hook runs the full suite a
 | Admin pages in `leagues/admin.py` (matchup, week, team, season) | `leagues/tests_matchup_admin.py` |
 | Dashboard widgets (`leagues/templatetags/admin_quick_cancel.py`) | `leagues/tests.py` |
 | Draft league views & state machine | `leagues/test_draft.py` |
+| `leagues/signups.py` (returning-player signup, sharing and closing signups) | `leagues/test_draft.py` |
 | Project-level views | `dcstreethockey/tests.py` |
 | Every admin page and public URL (smoke sweep) | `dcstreethockey/test_smoke.py` |
 | `requirements.txt` hygiene and security floors | `dcstreethockey/test_dependencies.py` |
@@ -194,6 +195,19 @@ A record is always written W-OTW-L-OTL for seasons from 2022 on (W-L-T before), 
 left-to-right order as the standings table columns. Every template and admin page goes
 through `team_record`; never hand-roll the format. Tests live in `leagues/test_templatetags.py`.
 
+### Draft signups: who goes straight in (`leagues/signups.py`)
+
+The public signup form trusts an email address, never a name (names are on the public
+stats pages). An email on an approved earlier signup or on a `Player` record is saved
+with `is_approved=True`. Any other email is saved with `is_approved=False`: it stays off
+the draft board, the public count, the draft pool and next season's invite list until the
+commissioner clicks Approve on the admin home page. Every query that feeds the draft goes
+through `approved()`. The form's spam checks ask nothing of the player: a hidden field, a
+signed time stamp, no web links, and per-visitor hourly limits. The returning-player
+lookup must never send the full phone number or the email on file to the browser. Tests
+live in `leagues/test_draft.py`; they run with `SIGNUP_BOT_CHECKS=False` except
+`SignupSpamCheckTests`.
+
 ### Which season is current (`leagues/seasons.py`)
 
 Nothing reads `Season.is_current_season` any more. A division's current season is the
@@ -269,7 +283,8 @@ This applies to:
 - **Python / venv** — the project venv is at `venv/bin/python`. Git commits require `PATH="$(pwd)/venv/bin:$PATH"` so pre-commit hooks can find `python`.
 - **Local DB** — `DB_NAME=dcstreethockey`, `DB_USER=dcstreethockey`, `DB_PASSWORD=dcstreethockey` (in `.env`).
 - **`GOALIE_CZAR_NAME`** / **`GOALIE_CZAR_EMAIL`** — the league's goalie coordinator, shown on the Goalie Status Board and captain pages. When the email is set, new "Sub Needed" reports are emailed there. Defaults: name "John Romps", no email.
-- **Outgoing email** is off until `EMAIL_HOST` is set on Render (then SMTP with `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, optional `EMAIL_PORT` and `DEFAULT_FROM_EMAIL`). For Gmail: `smtp.gmail.com` and an app password. Sends are fail-silent with a 5-second timeout, so a dead mail server never breaks a page. The coordinator notification is the only thing that sends.
+- **`DRAFT_SIGNUP_NOTIFY_EMAIL`** — where "a new player is waiting for approval" emails go (the Wednesday Draft commissioner). Blank by default, which sends nothing; the admin home page lists who is waiting either way. At most one email every 15 minutes.
+- **Outgoing email** is off until `EMAIL_HOST` is set on Render (then SMTP with `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, optional `EMAIL_PORT` and `DEFAULT_FROM_EMAIL`). For Gmail: `smtp.gmail.com` and an app password. Sends are fail-silent with a 5-second timeout, so a dead mail server never breaks a page. The goalie coordinator notification and the new draft signup notification are the only things that send.
 
 ### Pushing local → production
 

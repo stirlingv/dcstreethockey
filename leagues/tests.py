@@ -3414,10 +3414,201 @@ class AdminHomePageSurvivesBadDataTest(TestCase):
             self.assertLogs("leagues.templatetags.admin_quick_cancel", "ERROR"),
         ):
             html = self._home_page()
-        self.assertEqual(html.count("dashboard-section-error"), 2)
+        # Quick cancel, enter stats and draft signups each fail on their own.
+        self.assertEqual(html.count("dashboard-section-error"), 3)
         self.assertIn("Manage Schedule", html)
+
+    def test_a_failing_draft_signups_section_is_contained(self):
+        from unittest.mock import patch
+
+        with (
+            patch(
+                "leagues.templatetags.admin_quick_cancel.signup_tools.season_label",
+                side_effect=RuntimeError("unexpected data"),
+            ),
+            self.assertLogs("leagues.templatetags.admin_quick_cancel", "ERROR"),
+        ):
+            from leagues.models import DraftSession
+
+            DraftSession.objects.create(
+                season=Season.objects.create(year=2031, season_type=1),
+                signups_open=True,
+            )
+            html = self._home_page()
+        self.assertEqual(html.count("dashboard-section-error"), 1)
+        self.assertIn("Wednesday Draft Signups", html)
+        self.assertIn("Enter Stats", html)
 
     def test_healthy_page_has_no_error_notice(self):
         self._game(-2)
         self._game(2)
         self.assertNotIn("dashboard-section-error", self._home_page())
+
+
+class DraftSignupsWidgetTest(TestCase):
+    """The Wednesday Draft Signups section of the admin home page."""
+
+    def setUp(self):
+        from leagues.models import DraftSession
+
+        self.DraftSession = DraftSession
+        self.admin_user = User.objects.create_superuser("admin", "a@test.com", "pw")
+
+    def _widget(self):
+        from leagues.templatetags.admin_quick_cancel import draft_signups_widget
+
+        return draft_signups_widget({"csrf_token": "testtoken"})
+
+    def _session(self, season_type=1, year=2027, **kwargs):
+        season = Season.objects.create(
+            year=year, season_type=season_type, is_current_season=False
+        )
+        return self.DraftSession.objects.create(season=season, **kwargs)
+
+    def _signup(self, session, email, position):
+        from leagues.models import SeasonSignup
+
+        return SeasonSignup.objects.create(
+            season=session.season,
+            first_name="Sam",
+            last_name="Signup",
+            email=email,
+            primary_position=position,
+            secondary_position=0,
+        )
+
+    def test_no_drafts_offers_to_open_signups(self):
+        result = self._widget()
+        self.assertEqual(result["state"], "offer")
+        self.assertEqual(
+            result["start_url"], reverse("admin:leagues_draftsession_start_signups")
+        )
+
+    def test_finalized_draft_offers_to_open_signups(self):
+        self._session(
+            state=self.DraftSession.STATE_COMPLETE,
+            finalized_at=datetime.datetime(2027, 3, 1, tzinfo=datetime.timezone.utc),
+        )
+        self.assertEqual(self._widget()["state"], "offer")
+
+    def test_open_signups_show_counts_and_links(self):
+        session = self._session(signups_open=True)
+        self._signup(session, "a@test.com", 2)
+        self._signup(session, "b@test.com", 4)
+        result = self._widget()
+        self.assertEqual(result["state"], "open")
+        self.assertEqual(result["season_label"], "Spring 2027")
+        self.assertEqual(result["signup_count"], 2)
+        self.assertEqual(result["goalie_count"], 1)
+        self.assertEqual(
+            result["close_url"],
+            reverse("admin:leagues_draftsession_close_signups", args=[session.pk]),
+        )
+        self.assertIn(f"season__id__exact={session.season_id}", result["signups_url"])
+
+    def test_open_signups_win_over_a_newer_closed_season(self):
+        open_session = self._session(season_type=1, signups_open=True)
+        self._session(season_type=3, signups_open=False)
+        result = self._widget()
+        self.assertEqual(result["state"], "open")
+        self.assertIn(str(open_session.pk), result["close_url"])
+
+    def test_closed_before_the_draft_offers_reopen(self):
+        session = self._session(signups_open=False)
+        result = self._widget()
+        self.assertEqual(result["state"], "closed")
+        self.assertEqual(
+            result["open_url"],
+            reverse("admin:leagues_draftsession_open_signups", args=[session.pk]),
+        )
+
+    def test_draft_under_way(self):
+        self._session(signups_open=False, state=self.DraftSession.STATE_ACTIVE)
+        self.assertEqual(self._widget()["state"], "drafting")
+
+    def test_home_page_offer_button(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("admin:index"))
+        self.assertContains(response, "Wednesday Draft Signups")
+        self.assertContains(response, "Open signups for next season")
+
+    def test_home_page_open_state_has_full_link_and_post_only_close(self):
+        session = self._session(signups_open=True)
+        self._signup(session, "a@test.com", 4)
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("admin:index"))
+        self.assertContains(response, "Spring 2027 signups are open.")
+        self.assertContains(response, "1 player signed up")
+        link = "http://testserver" + reverse("draft_signup", args=[session.season_id])
+        self.assertContains(response, f'data-emails="{link}"')
+        close_url = reverse(
+            "admin:leagues_draftsession_close_signups", args=[session.pk]
+        )
+        self.assertContains(response, f'<form method="post" action="{close_url}">')
+        self.assertNotContains(response, "dashboard-section-error")
+
+    def _waiting(self, session, email, linked_player=None):
+        signup = self._signup(session, email, 2)
+        signup.is_approved = False
+        signup.linked_player = linked_player
+        signup.save()
+        return signup
+
+    def test_waiting_signups_are_listed_and_left_out_of_the_count(self):
+        session = self._session(signups_open=True)
+        self._signup(session, "a@test.com", 4)
+        known = Player.objects.create(first_name="Sam", last_name="Signup")
+        first = self._waiting(session, "w1@test.com")
+        self._waiting(session, "w2@test.com", linked_player=known)
+        result = self._widget()
+        self.assertEqual(result["signup_count"], 1)
+        self.assertEqual(result["goalie_count"], 1)
+        self.assertEqual(result["waiting_count"], 2)
+        self.assertEqual(result["waiting_more"], 0)
+        self.assertEqual(
+            [row["email"] for row in result["waiting"]], ["w1@test.com", "w2@test.com"]
+        )
+        self.assertIsNone(result["waiting"][0]["matched_player"])
+        self.assertEqual(result["waiting"][1]["matched_player"], known)
+        self.assertEqual(
+            result["waiting"][0]["approve_url"],
+            reverse("admin:leagues_seasonsignup_approve", args=[first.pk]),
+        )
+
+    def test_a_flood_of_waiting_signups_is_capped_on_the_home_page(self):
+        from leagues.templatetags.admin_quick_cancel import WAITING_SIGNUPS_SHOWN
+
+        session = self._session(signups_open=True)
+        for i in range(WAITING_SIGNUPS_SHOWN + 3):
+            self._waiting(session, f"w{i}@test.com")
+        result = self._widget()
+        self.assertEqual(len(result["waiting"]), WAITING_SIGNUPS_SHOWN)
+        self.assertEqual(result["waiting_more"], 3)
+        self.assertIn("is_approved__exact=0", result["waiting_url"])
+
+    def test_home_page_shows_who_is_waiting_with_post_only_buttons(self):
+        session = self._session(signups_open=True)
+        signup = self._waiting(session, "w1@test.com")
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("admin:index"))
+        self.assertContains(response, "1 new player to approve.")
+        self.assertContains(response, "w1@test.com")
+        self.assertContains(response, "No earlier record of this name or email.")
+        for name in ("approve", "remove_waiting"):
+            url = reverse(f"admin:leagues_seasonsignup_{name}", args=[signup.pk])
+            self.assertContains(response, f'<form method="post" action="{url}">')
+        self.assertNotContains(response, "dashboard-section-error")
+
+    def test_nobody_waiting_shows_no_notice(self):
+        self._session(signups_open=True)
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("admin:index"))
+        self.assertNotContains(response, "to approve.")
+
+    def test_home_page_hides_section_from_staff_who_cannot_manage_drafts(self):
+        self._session(signups_open=True)
+        staff = User.objects.create_user("helper", "h@test.com", "pw", is_staff=True)
+        self.client.force_login(staff)
+        response = self.client.get(reverse("admin:index"))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "Wednesday Draft Signups")
