@@ -1,0 +1,155 @@
+{% if state %}
+<style>
+  .ds-module { margin-bottom: 20px; }
+  .ds-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+  }
+  .ds-summary { flex: 1 1 240px; font-size: 14px; line-height: 1.5; margin: 0; }
+  .ds-summary strong { font-weight: 700; }
+  .ds-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ds-actions form { margin: 0; }
+  .ds-btn,
+  .ds-actions button.ds-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 10px 16px;
+    box-sizing: border-box;
+    border: none;
+    border-radius: 4px;
+    background: #417690;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .ds-btn:hover, .ds-btn:focus { background: #205067; color: #fff; }
+  .ds-btn-go,
+  .ds-actions button.ds-btn-go { background: #2f855a; }
+  .ds-btn-go:hover, .ds-btn-go:focus,
+  .ds-actions button.ds-btn-go:hover, .ds-actions button.ds-btn-go:focus { background: #276749; }
+  .ds-waiting {
+    margin: 12px 12px 0;
+    padding: 12px;
+    border-left: 4px solid #e65c00;
+    background: #fff3e0;
+    color: #3b2a14;
+    border-radius: 4px;
+  }
+  .ds-waiting-title { margin: 0 0 8px; font-size: 14px; line-height: 1.5; }
+  .ds-waiting-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 0;
+    border-top: 1px solid #f0d9b5;
+  }
+  .ds-waiting-who { flex: 1 1 240px; font-size: 14px; line-height: 1.5; }
+  .ds-waiting-detail { display: block; font-size: 13px; color: #6b5335; overflow-wrap: anywhere; }
+  .ds-waiting-more { margin: 8px 0 0; font-size: 14px; }
+  .ds-waiting a { color: #8a3b00; text-decoration: underline; }
+  .ds-btn-quiet,
+  .ds-actions button.ds-btn-quiet { background: #6b7280; }
+  .ds-btn-quiet:hover, .ds-btn-quiet:focus,
+  .ds-actions button.ds-btn-quiet:hover, .ds-actions button.ds-btn-quiet:focus { background: #4b5563; }
+</style>
+<div class="module ds-module">
+  <h2>Wednesday Draft Signups</h2>
+  {% if waiting_count %}
+  <div class="ds-waiting">
+    <p class="ds-waiting-title">
+      <strong>{{ waiting_count }} new player{{ waiting_count|pluralize }} to approve.</strong>
+      We haven't seen {{ waiting_count|pluralize:"this email address,these email addresses" }} before,
+      so {{ waiting_count|pluralize:"this player stays,these players stay" }} off the draft board until you approve.
+    </p>
+    {% for row in waiting %}
+    <div class="ds-waiting-row">
+      <div class="ds-waiting-who">
+        <strong>{{ row.name }}</strong> &middot; {{ row.position }}
+        <span class="ds-waiting-detail">{{ row.email }}</span>
+        <span class="ds-waiting-detail">
+          {% if row.matched_player %}Name matches an existing player, with a new email address.{% else %}No earlier record of this name or email.{% endif %}
+        </span>
+      </div>
+      <div class="ds-actions">
+        <form method="post" action="{{ row.approve_url }}">
+          <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <button type="submit" class="ds-btn ds-btn-go">Approve</button>
+        </form>
+        <form method="post" action="{{ row.remove_url }}">
+          <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <button type="submit" class="ds-btn ds-btn-quiet">Remove</button>
+        </form>
+      </div>
+    </div>
+    {% endfor %}
+    {% if waiting_more %}
+    <p class="ds-waiting-more">
+      And {{ waiting_more }} more.
+      <a href="{{ waiting_url }}">See everyone who is waiting</a>
+      to approve or delete several at once.
+    </p>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="ds-body">
+    {% if state == "open" %}
+      <p class="ds-summary">
+        <strong>{{ season_label }} signups are open.</strong>
+        {{ signup_count }} player{{ signup_count|pluralize }} signed up{% if signup_count %},
+        {{ goalie_count }} goalie{{ goalie_count|pluralize }}{% endif %}.
+      </p>
+      <div class="ds-actions">
+        <a class="ds-btn" href="{{ signups_url }}">View signups</a>
+        <button type="button" class="ds-btn js-copy-emails"
+                data-emails="{{ signup_url }}">Copy signup link</button>
+        <a class="ds-btn" href="{{ session_url }}">Share &amp; invite</a>
+        <form method="post" action="{{ close_url }}">
+          <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <button type="submit" class="ds-btn ds-btn-quiet">Close signups</button>
+        </form>
+      </div>
+      <script src="{{ copy_script_url }}"></script>
+    {% elif state == "closed" %}
+      <p class="ds-summary">
+        <strong>{{ season_label }} signups are closed.</strong>
+        {{ signup_count }} player{{ signup_count|pluralize }} signed up.
+      </p>
+      <div class="ds-actions">
+        <a class="ds-btn" href="{{ signups_url }}">View signups</a>
+        <a class="ds-btn" href="{{ session_url }}">Set up the draft</a>
+        <form method="post" action="{{ open_url }}">
+          <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <button type="submit" class="ds-btn ds-btn-quiet">Reopen signups</button>
+        </form>
+      </div>
+    {% elif state == "drafting" %}
+      <p class="ds-summary">
+        <strong>The {{ season_label }} draft is under way.</strong>
+        Signups for the next season can open once it is finalized.
+      </p>
+      <div class="ds-actions">
+        <a class="ds-btn" href="{{ session_url }}">Open the draft</a>
+      </div>
+    {% else %}
+      <p class="ds-summary">
+        No signups are open right now. Opening them is safe while a season is
+        still being played.
+      </p>
+      <div class="ds-actions">
+        <a class="ds-btn ds-btn-go" href="{{ start_url }}">Open signups for next season</a>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}

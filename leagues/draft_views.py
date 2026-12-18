@@ -11,8 +11,19 @@ from django.conf import settings
 from django.db.models import Case, Count, Exists, OuterRef, Q, Sum, Value, When
 from django.http import HttpResponse, JsonResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
+
+from . import signups as signup_tools
+from .signups import (
+    approved,
+    has_wednesday_history,
+    is_known_email,
+    masked_phone,
+    previous_signup_for_email,
+    season_label,
+)
 
 from .models import (
     DraftPick,
@@ -249,7 +260,7 @@ def _draft_advisory(session):
       leftover_teams – how many teams get one extra player when not even
     """
     num_teams = session.num_teams or 1
-    total_signups = session.season.signups.count()
+    total_signups = approved(session.season.signups).count()
     current_slots = session.num_teams * session.num_rounds
     surplus = current_slots - total_signups
     recommended_rounds = (
@@ -282,9 +293,9 @@ def _draft_completion_warnings(session):
 
     # Undrafted players
     undrafted = list(
-        session.season.signups.exclude(pk__in=drafted_ids).values(
-            "pk", "first_name", "last_name"
-        )
+        approved(session.season.signups)
+        .exclude(pk__in=drafted_ids)
+        .values("pk", "first_name", "last_name")
     )
     if undrafted:
         count = len(undrafted)
@@ -410,7 +421,9 @@ def _session_state_payload(session, stats_cache=None):
     captain_signup_ids = set(session.teams.values_list("captain_id", flat=True))
 
     all_signups = list(
-        session.season.signups.select_related("linked_player").order_by("last_name")
+        approved(session.season.signups)
+        .select_related("linked_player")
+        .order_by("last_name")
     )
 
     if stats_cache is None:
@@ -533,13 +546,74 @@ def _phone_is_valid(raw):
     return len("".join(ch for ch in (raw or "") if ch.isdigit())) >= 10
 
 
+def _email_is_valid(email):
+    from django.core.exceptions import ValidationError
+    from django.core.validators import validate_email
+
+    try:
+        validate_email(email)
+    except ValidationError:
+        return False
+    return len(email) <= 254
+
+
+def _choice(raw, valid):
+    """An integer form value if it is one of the allowed choices, else None."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value in valid else None
+
+
+def _returning_context(previous, post):
+    """What the short "welcome back" form needs to know about a past signup.
+
+    The form is public and anyone can type in someone else's email, so this
+    carries what the public draft board already shows (name, positions), the
+    shirt size, and the phone number with all but its last four digits
+    masked. The full phone number and the email on file are never sent to
+    the browser.
+    """
+    return {
+        "full_name": previous.full_name,
+        "season_label": season_label(previous.season),
+        # The phone box shows "xxx-xxx-0143" until the player types over it.
+        "cell_phone": post.get("cell_phone") or masked_phone(previous.cell_phone),
+        "tshirt_size": post.get("tshirt_size") or previous.tshirt_size,
+        "primary_position": post.get("primary_position")
+        or str(previous.primary_position),
+        "secondary_position": post.get("secondary_position")
+        or str(previous.secondary_position),
+    }
+
+
 def draft_signup(request, season_pk):
-    """Public signup form for a Wednesday Draft League season."""
+    """Public signup form for a Wednesday Draft League season.
+
+    A POST carries a `step`:
+      * "lookup": a returning player typed their email. If they signed up
+        for an earlier season they get the short form, otherwise the full
+        form with a note.
+      * "returning": the short form. The name is copied from the earlier
+        signup on the server, and so is the phone number unless the
+        masked one in the box was typed over.
+      * anything else: the full form.
+    """
     season = get_object_or_404(Season, pk=season_pk)
 
     try:
         draft_session = season.draft_session
     except DraftSession.DoesNotExist:
+        # A link sent out before the draft was moved to a different season
+        # (or one from last season) lands on whichever form is open now.
+        open_session = (
+            DraftSession.objects.filter(signups_open=True)
+            .order_by("-season__year", "-season__season_type")
+            .first()
+        )
+        if open_session is not None:
+            return redirect("draft_signup", season_pk=open_session.season_id)
         raise Http404("No active signup for this season.")
 
     if not draft_session.signups_open:
@@ -550,80 +624,144 @@ def draft_signup(request, season_pk):
         )
 
     error = None
+    notice = None
     submitted = False
+    # True when the signup was saved but is waiting for the commissioner.
+    pending_approval = False
+    previous = None  # the earlier signup the short form is copying from
 
     VALID_PRIMARY = {c[0] for c in SeasonSignup.PRIMARY_POSITION_CHOICES}
     VALID_SECONDARY = {c[0] for c in SeasonSignup.SECONDARY_POSITION_CHOICES}
     VALID_CAPTAIN = {c[0] for c in SeasonSignup.CAPTAIN_INTEREST_CHOICES}
+    VALID_TSHIRT = {c[0] for c in SeasonSignup.TSHIRT_SIZE_CHOICES}
 
-    if request.method == "POST":
-        first_name = request.POST.get("first_name", "").strip()
-        last_name = request.POST.get("last_name", "").strip()
+    post = request.POST if request.method == "POST" else None
+    if post is not None and signup_tools.looks_like_a_bot(post):
+        # The hidden field was filled in. Answer exactly as if it worked and
+        # save nothing, so there is nothing for the bot to adapt to.
+        submitted = True
+        post = None
+    elif post is not None:
+        error = signup_tools.timing_error(post)
+        if error:
+            # Keep a returning player on the short form they were filling in.
+            if post.get("step") == "returning":
+                previous = previous_signup_for_email(post.get("email", ""), season)
+            post = None
+
+    if post is not None:
+        step = request.POST.get("step", "")
         email = request.POST.get("email", "").strip()
-        notes = request.POST.get("notes", "").strip()
-        cell_phone = request.POST.get("cell_phone", "").strip()
-        tshirt_size = request.POST.get("tshirt_size", "").strip()
+        already_signed_up = bool(email) and (
+            SeasonSignup.objects.filter(season=season, email__iexact=email).exists()
+        )
+        if step in ("lookup", "returning") and email and not already_signed_up:
+            previous = previous_signup_for_email(email, season)
 
-        try:
-            primary_position = int(request.POST.get("primary_position", ""))
-            if primary_position not in VALID_PRIMARY:
-                raise ValueError
-        except (TypeError, ValueError):
-            primary_position = None
-
-        try:
-            secondary_position = int(request.POST.get("secondary_position", ""))
-            if secondary_position not in VALID_SECONDARY:
-                raise ValueError
-        except (TypeError, ValueError):
-            secondary_position = None
-
-        try:
-            captain_interest = int(request.POST.get("captain_interest", ""))
-            if captain_interest not in VALID_CAPTAIN:
-                raise ValueError
-        except (TypeError, ValueError):
-            captain_interest = None
-
-        VALID_TSHIRT = {c[0] for c in SeasonSignup.TSHIRT_SIZE_CHOICES}
-
-        if not first_name or not last_name:
-            error = "First and last name are required."
-        elif not email:
-            error = "Email is required."
-        elif not cell_phone:
-            error = "Cell phone number is required."
-        elif not _phone_is_valid(cell_phone):
-            error = "Please enter a valid phone number with at least 10 digits."
-        elif tshirt_size not in VALID_TSHIRT:
-            error = "Please select a t-shirt size."
-        elif primary_position is None:
-            error = "Please select a primary position."
-        elif secondary_position is None:
-            error = "Please select a secondary position."
-        elif captain_interest is None:
-            error = "Please answer the captain interest question."
-
-        if not error:
-            # Try to link to an existing Player record — first by name, then by
-            # email as a fallback (handles nicknames like Mike vs. Michael).
-            linked_player = Player.objects.filter(
-                first_name__iexact=first_name,
-                last_name__iexact=last_name,
-            ).first()
-            if linked_player is None and email:
-                linked_player = Player.objects.filter(email__iexact=email).first()
-
-            existing_email = SeasonSignup.objects.filter(
-                season=season,
-                email__iexact=email,
-            ).first()
-
-            if existing_email:
-                error = "An entry with this email address is already signed up for this season."
+        if step == "lookup":
+            if signup_tools.over_limit("lookup", request):
+                previous = None
+                error = (
+                    "Too many lookups from this connection. Please fill out "
+                    "the form below instead."
+                )
+            elif not email:
+                error = "Enter your email address so we can find your details."
+            elif already_signed_up:
+                error = (
+                    "You're already signed up for this season with that "
+                    "email address."
+                )
             else:
-                SeasonSignup.objects.create(
+                # Every lookup counts, found or not, so the box can't be
+                # used to run through a list of email addresses.
+                signup_tools.count_against_limit("lookup", request)
+                if previous is None:
+                    notice = (
+                        "We couldn't find an earlier signup with that email. "
+                        "Fill out the form below and you're in."
+                    )
+        else:
+            first_name = request.POST.get("first_name", "").strip()
+            last_name = request.POST.get("last_name", "").strip()
+            cell_phone = request.POST.get("cell_phone", "").strip()
+            tshirt_size = request.POST.get("tshirt_size", "").strip()
+            notes = request.POST.get("notes", "").strip()
+            linked_player = None
+
+            if previous is not None:
+                # Short form: the name always comes from the earlier signup.
+                # The phone number and shirt size do too, unless the player
+                # typed over the masked number or picked a different size.
+                first_name = previous.first_name
+                last_name = previous.last_name
+                on_file = masked_phone(previous.cell_phone)
+                if on_file and cell_phone in ("", on_file):
+                    cell_phone = previous.cell_phone
+                if tshirt_size not in VALID_TSHIRT and previous.tshirt_size:
+                    tshirt_size = previous.tshirt_size
+                linked_player = previous.linked_player
+
+            primary_position = _choice(
+                request.POST.get("primary_position"), VALID_PRIMARY
+            )
+            secondary_position = _choice(
+                request.POST.get("secondary_position"), VALID_SECONDARY
+            )
+            captain_interest = _choice(
+                request.POST.get("captain_interest"), VALID_CAPTAIN
+            )
+
+            if signup_tools.over_limit("signup", request):
+                error = (
+                    "Too many signups from this connection in the last hour. "
+                    "Please try again later."
+                )
+            elif already_signed_up:
+                error = "An entry with this email address is already signed up for this season."
+            elif not first_name or not last_name:
+                error = "First and last name are required."
+            elif not email:
+                error = "Email is required."
+            elif not _email_is_valid(email):
+                error = "Please enter a valid email address."
+            elif len(first_name) > 30 or len(last_name) > 30:
+                error = "Names can be at most 30 characters each."
+            elif len(notes) > 500:
+                error = "Please keep your notes under 500 characters."
+            elif signup_tools.contains_link(first_name, last_name, notes):
+                error = "Web links aren't allowed on this form."
+            elif not cell_phone:
+                error = "Cell phone number is required."
+            elif not _phone_is_valid(cell_phone):
+                error = "Please enter a valid phone number with at least 10 digits."
+            elif tshirt_size not in VALID_TSHIRT:
+                error = "Please select a t-shirt size."
+            elif primary_position is None:
+                error = "Please select a primary position."
+            elif secondary_position is None:
+                error = "Please select a secondary position."
+            elif captain_interest is None:
+                error = "Please answer the captain interest question."
+
+            if not error:
+                # Try to link to an existing Player record — first by name,
+                # then by email as a fallback (handles nicknames like Mike
+                # vs. Michael).
+                if linked_player is None:
+                    linked_player = Player.objects.filter(
+                        first_name__iexact=first_name,
+                        last_name__iexact=last_name,
+                    ).first()
+                if linked_player is None:
+                    linked_player = Player.objects.filter(email__iexact=email).first()
+
+                # People we know go straight in. An email we have never
+                # seen waits for the commissioner, off the public board.
+                known = previous is not None or is_known_email(email, season)
+                signup = SeasonSignup.objects.create(
                     season=season,
+                    is_approved=known,
                     first_name=first_name,
                     last_name=last_name,
                     email=email,
@@ -634,22 +772,44 @@ def draft_signup(request, season_pk):
                     captain_interest=captain_interest,
                     notes=notes,
                     linked_player=linked_player,
+                    # Shown to captains on the draft board. It used to stay
+                    # unticked unless someone ran link_draft_players.
+                    is_returning=has_wednesday_history(linked_player),
                 )
                 submitted = True
-                # Keep anyone already watching the spectator board (linked
-                # from this page) live-updated as new signups come in.
-                _broadcast_state_change(draft_session)
+                signup_tools.count_against_limit("signup", request)
+                if known:
+                    # Keep anyone already watching the spectator board
+                    # (linked from this page) live-updated as signups come in.
+                    _broadcast_state_change(draft_session)
+                else:
+                    pending_approval = True
+                    signup_tools.notify_new_signup(
+                        signup, request.build_absolute_uri(reverse("admin:index"))
+                    )
 
     # Public tally — no names or contact details, just how full the season is
-    signup_count = season.signups.count()
-    goalie_count = season.signups.filter(
-        primary_position=SeasonSignup.POSITION_GOALIE
-    ).count()
+    signup_count = approved(season.signups).count()
+    goalie_count = (
+        approved(season.signups)
+        .filter(primary_position=SeasonSignup.POSITION_GOALIE)
+        .count()
+    )
 
     context = {
         "season": season,
         "submitted": submitted,
+        "pending_approval": pending_approval,
+        "started_token": signup_tools.new_started_token(),
+        "honeypot_field": signup_tools.HONEYPOT_FIELD,
+        "started_field": signup_tools.STARTED_FIELD,
         "error": error,
+        "notice": notice,
+        "returning": (
+            _returning_context(previous, request.POST)
+            if previous is not None and not submitted
+            else None
+        ),
         "signup_count": signup_count,
         "goalie_count": goalie_count,
         "primary_position_choices": SeasonSignup.PRIMARY_POSITION_CHOICES,
@@ -703,9 +863,9 @@ def draft_board_commissioner(request, session_pk, token):
 
     # Build stats cache once; share across state payload and all_players_json
     all_signups = list(
-        session.season.signups.select_related("linked_player").order_by(
-            "last_name", "first_name"
-        )
+        approved(session.season.signups)
+        .select_related("linked_player")
+        .order_by("last_name", "first_name")
     )
     stats_cache = _batch_wednesday_stats(
         [s.linked_player_id for s in all_signups if s.linked_player_id]
@@ -1138,7 +1298,11 @@ def make_pick(request, session_pk):
 
     # Validate the signup
     try:
-        signup = SeasonSignup.objects.get(pk=signup_pk, season=session.season)
+        # A signup still waiting for the commissioner's approval can't be
+        # drafted.
+        signup = SeasonSignup.objects.get(
+            pk=signup_pk, season=session.season, is_approved=True
+        )
     except SeasonSignup.DoesNotExist:
         return JsonResponse({"error": "Player not found."}, status=400)
 
@@ -1233,7 +1397,7 @@ def dev_autofill_draft(request, session_pk, token):
         )
 
     captain_ids = set(session.teams.values_list("captain_id", flat=True))
-    pool = list(session.season.signups.exclude(pk__in=captain_ids))
+    pool = list(approved(session.season.signups).exclude(pk__in=captain_ids))
 
     max_iterations = session.num_teams * session.num_rounds + 20
     picks_made = 0
@@ -1591,7 +1755,9 @@ def swap_pick(request, session_pk, token):
         return JsonResponse({"error": "Pick not found."}, status=404)
 
     try:
-        new_signup = SeasonSignup.objects.get(pk=new_signup_pk, season=session.season)
+        new_signup = SeasonSignup.objects.get(
+            pk=new_signup_pk, season=session.season, is_approved=True
+        )
     except SeasonSignup.DoesNotExist:
         return JsonResponse({"error": "Player not found."}, status=404)
 

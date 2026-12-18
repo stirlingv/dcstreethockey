@@ -162,6 +162,7 @@ class AdminSmokeTest(TestCase):
             "leagues_draftsession_draft_setup_hub": [],
             "leagues_draftsession_start_signups": [],
             "leagues_draftsession_setup_teams": [d["draft"].pk],
+            "leagues_draftsession_invite_emails": [d["draft"].pk],
             "leagues_season_switch_to_computed": [d["season"].pk],
         }
 
@@ -173,6 +174,10 @@ class AdminSmokeTest(TestCase):
         "leagues_week_quick_cancel_date",
         "leagues_matchup_quick_cancel",
         "leagues_matchup_fix_week_division",
+        "leagues_seasonsignup_approve",
+        "leagues_seasonsignup_remove_waiting",
+        "leagues_draftsession_open_signups",
+        "leagues_draftsession_close_signups",
         "leagues_pendingplayerphoto_approve_single",
         "leagues_pendingplayerphoto_reject_single",
         "leagues_pendingteamphoto_approve_single",

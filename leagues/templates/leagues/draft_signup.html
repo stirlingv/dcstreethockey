@@ -169,6 +169,93 @@
     cursor: pointer;
     text-decoration: underline;
   }
+  .notice-banner {
+    background: #f4ede4;
+    border: 1px solid #d9c9b3;
+    border-radius: 6px;
+    color: #5a4a3a;
+    padding: 12px 16px;
+    margin-bottom: 20px;
+    font-size: 0.92rem;
+  }
+  .returning-box {
+    background: #f4ede4;
+    border: 1px solid #e3d9cc;
+    border-radius: 8px;
+    padding: 20px 24px;
+    margin-bottom: 28px;
+  }
+  .returning-box h2,
+  .welcome-back h2,
+  .signup-section-title {
+    font-size: 1.15rem;
+    font-weight: 700;
+    margin: 0 0 6px;
+    color: #222;
+  }
+  .returning-box p,
+  .welcome-back p {
+    margin: 0 0 14px;
+    font-size: 0.93rem;
+    color: #444;
+    line-height: 1.5;
+  }
+  .returning-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .returning-row input[type="email"] {
+    flex: 1 1 220px;
+    min-height: 44px;
+    border: 1px solid #999;
+    border-radius: 4px;
+    padding: 8px 12px;
+    font-size: 1rem;
+    color: #333;
+    background: #fff;
+    box-sizing: border-box;
+  }
+  .returning-row input[type="email"]:focus {
+    border-color: #8b1a1a;
+    outline: 2px solid rgba(139, 26, 26, 0.25);
+  }
+  .returning-row .btn-submit,
+  .submit-row .btn-submit {
+    min-height: 44px;
+  }
+  .signup-section-title {
+    margin-bottom: 14px;
+  }
+  .welcome-back {
+    background: #f0fdf4;
+    border: 1px solid #27ae60;
+    border-radius: 8px;
+    padding: 20px 24px;
+    margin-bottom: 20px;
+  }
+  .welcome-back p:last-child { margin-bottom: 0; }
+  /* Off screen, not display:none: bots skip fields that are plainly hidden. */
+  .signup-extra {
+    position: absolute;
+    left: -9999px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .welcome-back a { color: #8b1a1a; }
+  .submit-row a.btn-clear {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  @media (max-width: 767px) {
+    .signup-body { padding: 20px 16px; }
+    .signup-header { padding: 22px 20px 18px; }
+    .signup-tally { padding: 11px 20px; }
+    .returning-box, .welcome-back, .form-group { padding: 16px; }
+    .returning-row .btn-submit { flex: 1 1 100%; }
+  }
 </style>
 {% endblock %}
 
@@ -204,20 +291,146 @@
 
         {% if submitted %}
           <div class="success-box">
+            {% if pending_approval %}
+            <h2>Thanks, you're on the list!</h2>
+            <p>
+              We don't have this email address on file yet, so the commissioner
+              will take a quick look before adding you to the
+              {{ season }} Wednesday Draft League. You'll show up in the player
+              list once you're approved. Nothing else to do for now.
+            </p>
+            {% else %}
             <h2>You're signed up!</h2>
             <p>Thanks for registering for the {{ season }} Wednesday Draft League. The commissioner will be in touch with details.</p>
+            {% endif %}
           </div>
 
-        {% else %}
+        {% elif returning %}
 
-          <p class="signup-required-note">* Indicates required question</p>
+          <div class="welcome-back">
+            <h2>Welcome back, {{ returning.full_name }}!</h2>
+            <p>
+              We've filled in what you gave us for {{ returning.season_label }}.
+              Check it, answer the captain question, and you're done.
+            </p>
+            <p>
+              Not you, or a different name now?
+              <a href="{% url 'draft_signup' season.pk %}">Fill out the full form instead</a>.
+            </p>
+          </div>
 
           {% if error %}
-            <div class="error-banner">{{ error }}</div>
+            <div class="error-banner" role="alert">{{ error }}</div>
           {% endif %}
 
           <form method="post" novalidate>
             {% csrf_token %}
+            {% include "leagues/signup_guard_fields.html" %}
+            <input type="hidden" name="step" value="returning">
+            <input type="hidden" name="email" value="{{ request.POST.email }}">
+
+            <div class="form-group">
+              <label for="id_cell_phone">Cell phone <span class="required-star">*</span></label>
+              <input type="tel" id="id_cell_phone" name="cell_phone" placeholder="(202) 555-0143"
+                     autocomplete="off" inputmode="tel"
+                     value="{{ returning.cell_phone }}" required>
+              <span class="field-help">So we can reach you about game-day changes.{% if returning.cell_phone %} New number? Type over this one.{% endif %}</span>
+            </div>
+
+            <div class="form-group">
+              <label for="id_tshirt_size">T-shirt size <span class="required-star">*</span></label>
+              <select id="id_tshirt_size" name="tshirt_size" required>
+                <option value="" disabled {% if not returning.tshirt_size %}selected{% endif %}>Choose</option>
+                {% for value, label in tshirt_size_choices %}
+                  <option value="{{ value }}"
+                    {% if returning.tshirt_size == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="id_primary_position">Primary Position <span class="required-star">*</span></label>
+              <select id="id_primary_position" name="primary_position" required>
+                {% for value, label in primary_position_choices %}
+                  <option value="{{ value }}"
+                    {% if returning.primary_position == value|stringformat:"s" %}selected{% endif %}>
+                    {{ label }}
+                  </option>
+                {% endfor %}
+              </select>
+              <span class="field-help">Same as last time. Change it if you've switched.</span>
+            </div>
+
+            <div class="form-group">
+              <label for="id_secondary_position">Secondary Position <span class="required-star">*</span></label>
+              <select id="id_secondary_position" name="secondary_position" required>
+                {% for value, label in secondary_position_choices %}
+                  <option value="{{ value }}"
+                    {% if returning.secondary_position == value|stringformat:"s" %}selected{% endif %}>
+                    {{ label }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label>Do you want to captain this Season? <span class="required-star">*</span></label>
+              {% for value, label in captain_interest_choices %}
+                <label class="radio-option">
+                  <input type="radio" name="captain_interest" value="{{ value }}"
+                    {% if request.POST.captain_interest == value|stringformat:"s" %}checked{% endif %}>
+                  <span>{{ label }}</span>
+                </label>
+              {% endfor %}
+            </div>
+
+            <div class="form-group">
+              <label for="id_notes">Notes for the season such as out for travel, etc beyond a random week or 2 that most miss.</label>
+              <textarea id="id_notes" name="notes" placeholder="Your answer">{{ request.POST.notes }}</textarea>
+            </div>
+
+            <div class="submit-row">
+              <button type="submit" class="btn-submit">Sign me up</button>
+            </div>
+          </form>
+
+        {% else %}
+
+          {% if not notice %}
+          <form method="post" novalidate class="returning-box">
+            {% csrf_token %}
+            {% include "leagues/signup_guard_fields.html" %}
+            <input type="hidden" name="step" value="lookup">
+            <h2>Played in the draft league before?</h2>
+            <p>
+              Enter the email you signed up with last time and skip most of
+              this form.
+            </p>
+            <div class="returning-row">
+              <input type="email" name="email" id="id_lookup_email"
+                     aria-label="Email you signed up with last time"
+                     placeholder="Your email" autocomplete="email"
+                     value="{% if request.POST.step == 'lookup' %}{{ request.POST.email }}{% endif %}" required>
+              <button type="submit" class="btn-submit">Find my details</button>
+            </div>
+          </form>
+
+          <h2 class="signup-section-title">New here? Fill this out</h2>
+          {% endif %}
+
+          <p class="signup-required-note">* Indicates required question</p>
+
+          {% if notice %}
+            <div class="notice-banner" role="status">{{ notice }}</div>
+          {% endif %}
+
+          {% if error %}
+            <div class="error-banner" role="alert">{{ error }}</div>
+          {% endif %}
+
+          <form method="post" novalidate>
+            {% csrf_token %}
+            {% include "leagues/signup_guard_fields.html" %}
 
             <div class="form-group">
               <label for="id_email">Email <span class="required-star">*</span></label>

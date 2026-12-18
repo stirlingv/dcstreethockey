@@ -886,6 +886,16 @@ class SeasonSignup(models.Model):
         verbose_name="Confirmed captain?",
         help_text="Set by commissioner. Creates or removes this signup's draft team.",
     )
+    # False for a signup from the public form whose email we have never seen
+    # before: it stays off the draft board, the public count and the draft
+    # pool until the commissioner approves it (see leagues/signups.py).
+    # Signups added by the commissioner or by an import are approved.
+    is_approved = models.BooleanField(
+        default=True,
+        verbose_name="Approved?",
+        help_text="New players wait here until the commissioner approves "
+        "them. Only approved signups appear on the draft board.",
+    )
     # Optionally linked to an existing Player for historical stats lookup
     linked_player = models.ForeignKey(
         Player,

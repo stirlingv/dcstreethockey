@@ -11,7 +11,7 @@
 <div id="content-main">
 
   <p style="color:#9ca3af;margin-bottom:18px;font-size:13px;">
-    {{ count }} email address{{ count|pluralize }} selected.
+    {% if intro %}{{ intro }}{% else %}{{ count }} email address{{ count|pluralize:"es" }} selected.{% endif %}
   </p>
 
   {% if emails %}
@@ -40,12 +40,12 @@
     above, select all (Ctrl/Cmd+A), and copy (Ctrl/Cmd+C).
   </p>
   {% else %}
-  <p style="color:#e5e7eb;">None of the selected signups have an email address on file.</p>
+  <p style="color:#e5e7eb;">{% if empty_message %}{{ empty_message }}{% else %}None of the selected signups have an email address on file.{% endif %}</p>
   {% endif %}
 
   <div style="margin-top:22px;">
     <a href="{{ changelist_url }}" class="button" style="background:#4b5563;">
-      Back to Season Signups
+      {{ back_label|default:"Back to Season Signups" }}
     </a>
   </div>
 

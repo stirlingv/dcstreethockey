@@ -1,0 +1,7 @@
+{# Spam checks for the public signup form: see leagues/signups.py. #}
+<input type="hidden" name="{{ started_field }}" value="{{ started_token }}">
+<div class="signup-extra" aria-hidden="true">
+  <label>Leave this box empty
+    <input type="text" name="{{ honeypot_field }}" value="" tabindex="-1" autocomplete="off">
+  </label>
+</div>

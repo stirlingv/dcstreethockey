@@ -53,6 +53,10 @@ from leagues.draft_views import (
 # ---------------------------------------------------------------------------
 
 
+# The signup form's spam checks (signed time stamp, per-visitor limits) are
+# switched off for every test built on this base. SignupSpamCheckTests
+# switches them back on.
+@override_settings(SIGNUP_BOT_CHECKS=False)
 class DraftTestBase(TestCase):
     """
     Per-test fixture factory.  Every test gets a clean DB state with:
@@ -523,6 +527,9 @@ class DraftSignupViewTests(DraftTestBase):
     def test_valid_post_broadcasts_state_change_to_spectators(self):
         import leagues.draft_views as draft_views_module
 
+        # A known email goes straight onto the board. (A new one waits for
+        # approval: see SignupApprovalTests.)
+        Player.objects.create(first_name="N", last_name="P", email="new@test.com")
         self.client.post(self._signup_url(), self._valid_post_data())
         draft_views_module._broadcast_state_change.assert_called_with(self.session)
 
@@ -4801,6 +4808,7 @@ class SignupCounterTests(DraftTestBase):
         self.assertEqual(resp.context["signup_count"], 11)
 
     def test_counter_reflects_new_signup(self):
+        Player.objects.create(first_name="F", last_name="S", email="fresh@test.com")
         self.client.post(
             self._signup_url(),
             {
@@ -5088,3 +5096,1231 @@ class SeasonSignupAdminRemovalTests(DraftTestBase):
         resp = self.client.post(self._delete_url(signup), {"post": "yes"})
         self.assertRedirects(resp, reverse("admin:leagues_seasonsignup_changelist"))
         self.assertFalse(SeasonSignup.objects.filter(pk=signup.pk).exists())
+
+
+# ---------------------------------------------------------------------------
+# Returning players: the short signup form
+# ---------------------------------------------------------------------------
+
+
+class ReturningPlayerSignupTests(DraftTestBase):
+    """A player who signed up for an earlier season types their email and
+    skips most of the form. The form is public, so it must never show the
+    phone number, shirt size or email we hold."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("draft_signup", args=[self.season.pk])
+        self.old_season = Season.objects.create(
+            year=self.season.year - 1, season_type=3, is_current_season=False
+        )
+        DraftSession.objects.create(
+            season=self.old_season,
+            state=DraftSession.STATE_COMPLETE,
+            signups_open=False,
+        )
+        self.previous = SeasonSignup.objects.create(
+            season=self.old_season,
+            first_name="Rita",
+            last_name="Returner",
+            email="rita@test.com",
+            cell_phone="(202) 555-0143",
+            tshirt_size="XL",
+            primary_position=SeasonSignup.POSITION_DEFENSE,
+            secondary_position=SeasonSignup.POSITION_WING,
+            captain_interest=SeasonSignup.CAPTAIN_YES,
+            notes="Away in March",
+        )
+
+    def _lookup(self, email="rita@test.com"):
+        return self.client.post(self.url, {"step": "lookup", "email": email})
+
+    def _returning_post(self, **overrides):
+        data = {
+            "step": "returning",
+            "email": "rita@test.com",
+            "primary_position": SeasonSignup.POSITION_CENTER,
+            "secondary_position": SeasonSignup.POSITION_WING,
+            "captain_interest": SeasonSignup.CAPTAIN_NO,
+            "notes": "",
+        }
+        data.update(overrides)
+        return self.client.post(self.url, data)
+
+    def _new_signup(self):
+        return SeasonSignup.objects.get(
+            season=self.season, email__iexact="rita@test.com"
+        )
+
+    def test_get_offers_the_returning_player_lookup(self):
+        resp = self.client.get(self.url)
+        self.assertContains(resp, "Played in the draft league before?")
+        self.assertContains(resp, 'name="step" value="lookup"')
+        self.assertIsNone(resp.context["returning"])
+
+    def test_lookup_shows_the_short_form(self):
+        resp = self._lookup()
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Welcome back, Rita Returner!")
+        self.assertContains(resp, 'name="step" value="returning"')
+        self.assertNotContains(resp, 'name="first_name"')
+        # Phone and shirt size can be changed before submitting.
+        self.assertContains(resp, 'name="cell_phone"')
+        self.assertContains(resp, 'name="tshirt_size"')
+        # Nothing is saved until the short form is submitted.
+        self.assertFalse(
+            SeasonSignup.objects.filter(season=self.season, email="rita@test.com")
+        )
+
+    def test_lookup_is_case_insensitive(self):
+        resp = self._lookup("RITA@Test.com")
+        self.assertContains(resp, "Welcome back, Rita Returner!")
+
+    def test_lookup_never_shows_the_full_phone_number(self):
+        resp = self._lookup()
+        # The box's example placeholder happens to be the fixture's number.
+        content = resp.content.decode().replace('placeholder="(202) 555-0143"', "")
+        self.assertNotIn("555-0143", content)
+        self.assertNotIn("2025550143", content)
+        self.assertNotIn("(202)", content)
+        self.assertNotIn("Away in March", content)
+        # The phone box shows only the last four digits.
+        self.assertContains(resp, 'value="xxx-xxx-0143"')
+        self.assertEqual(
+            set(resp.context["returning"]),
+            {
+                "full_name",
+                "season_label",
+                "cell_phone",
+                "tshirt_size",
+                "primary_position",
+                "secondary_position",
+            },
+        )
+
+    def test_lookup_preselects_the_shirt_size_on_file(self):
+        resp = self._lookup()
+        self.assertEqual(resp.context["returning"]["tshirt_size"], "XL")
+        self.assertRegex(
+            resp.content.decode(), r'<option value="XL"\s+selected>X-Large'
+        )
+
+    def test_lookup_prefills_last_seasons_positions(self):
+        resp = self._lookup()
+        self.assertEqual(
+            resp.context["returning"]["primary_position"],
+            str(SeasonSignup.POSITION_DEFENSE),
+        )
+        self.assertEqual(
+            resp.context["returning"]["secondary_position"],
+            str(SeasonSignup.POSITION_WING),
+        )
+
+    def test_lookup_unknown_email_falls_back_to_full_form(self):
+        resp = self._lookup("stranger@test.com")
+        self.assertContains(resp, "couldn&#x27;t find an earlier signup")
+        self.assertIsNone(resp.context["returning"])
+        self.assertContains(resp, 'name="first_name"')
+        # The email they typed is carried into the full form.
+        self.assertContains(resp, 'value="stranger@test.com"')
+
+    def test_lookup_blank_email_asks_for_one(self):
+        resp = self._lookup("")
+        self.assertContains(resp, "Enter your email address")
+        self.assertIsNone(resp.context["returning"])
+
+    def test_lookup_when_already_signed_up_this_season(self):
+        resp = self._lookup(self.cap1.email)
+        self.assertContains(resp, "already signed up for this season")
+        self.assertIsNone(resp.context["returning"])
+
+    def test_short_form_copies_details_from_the_earlier_signup(self):
+        resp = self._returning_post(notes="Out the first week")
+        self.assertContains(resp, "You're signed up!")
+        signup = self._new_signup()
+        self.assertEqual(signup.first_name, "Rita")
+        self.assertEqual(signup.last_name, "Returner")
+        self.assertEqual(signup.cell_phone, "(202) 555-0143")
+        self.assertEqual(signup.tshirt_size, "XL")
+        # Answered fresh this season, not copied.
+        self.assertEqual(signup.primary_position, SeasonSignup.POSITION_CENTER)
+        self.assertEqual(signup.captain_interest, SeasonSignup.CAPTAIN_NO)
+        self.assertEqual(signup.notes, "Out the first week")
+
+    def test_short_form_takes_a_new_phone_number_and_shirt_size(self):
+        self._returning_post(cell_phone="301-555-0199", tshirt_size="S")
+        signup = self._new_signup()
+        self.assertEqual(signup.cell_phone, "(301) 555-0199")
+        self.assertEqual(signup.tshirt_size, "S")
+        # The earlier signup is left as it was.
+        self.previous.refresh_from_db()
+        self.assertEqual(self.previous.cell_phone, "(202) 555-0143")
+        self.assertEqual(self.previous.tshirt_size, "XL")
+
+    def test_short_form_keeps_the_number_when_the_mask_comes_back(self):
+        """Submitting the prefilled "xxx-xxx-0143" untouched keeps the number."""
+        self._returning_post(cell_phone="xxx-xxx-0143")
+        self.assertEqual(self._new_signup().cell_phone, "(202) 555-0143")
+
+    def test_short_form_rejects_a_half_edited_mask(self):
+        resp = self._returning_post(cell_phone="xxx-xxx-0199")
+        self.assertContains(resp, "valid phone number")
+        # What they typed is shown back so they can finish it.
+        self.assertContains(resp, 'value="xxx-xxx-0199"')
+        self.assertFalse(
+            SeasonSignup.objects.filter(season=self.season, email="rita@test.com")
+        )
+
+    def test_short_form_rejects_a_new_number_that_is_too_short(self):
+        resp = self._returning_post(cell_phone="555-0199")
+        self.assertContains(resp, "valid phone number")
+        self.assertIsNotNone(resp.context["returning"])
+        self.assertFalse(
+            SeasonSignup.objects.filter(season=self.season, email="rita@test.com")
+        )
+
+    def test_short_form_never_takes_the_name_from_the_form(self):
+        self._returning_post(first_name="Mallory", last_name="Imposter")
+        signup = self._new_signup()
+        self.assertEqual(signup.first_name, "Rita")
+        self.assertEqual(signup.last_name, "Returner")
+
+    def test_short_form_ignores_a_made_up_shirt_size(self):
+        self._returning_post(tshirt_size="HUGE")
+        self.assertEqual(self._new_signup().tshirt_size, "XL")
+
+    def test_short_form_requires_the_captain_answer(self):
+        resp = self._returning_post(captain_interest="")
+        self.assertContains(resp, "captain interest")
+        # Still on the short form, with nothing saved.
+        self.assertIsNotNone(resp.context["returning"])
+        self.assertFalse(
+            SeasonSignup.objects.filter(season=self.season, email="rita@test.com")
+        )
+
+    def test_short_form_twice_reports_already_signed_up(self):
+        self._returning_post()
+        resp = self._returning_post()
+        self.assertContains(resp, "already signed up")
+        self.assertEqual(
+            SeasonSignup.objects.filter(
+                season=self.season, email="rita@test.com"
+            ).count(),
+            1,
+        )
+
+    def test_short_form_with_unknown_email_saves_nothing(self):
+        resp = self._returning_post(email="stranger@test.com")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(
+            SeasonSignup.objects.filter(season=self.season, email="stranger@test.com")
+        )
+
+    def test_earlier_signup_without_phone_or_shirt_asks_for_them(self):
+        """Signups from before Fall 2026 have no phone number or shirt size."""
+        self.previous.cell_phone = ""
+        self.previous.tshirt_size = ""
+        self.previous.save(update_fields=["cell_phone", "tshirt_size"])
+
+        resp = self._lookup()
+        self.assertEqual(resp.context["returning"]["cell_phone"], "")
+        self.assertEqual(resp.context["returning"]["tshirt_size"], "")
+        self.assertNotContains(resp, "xxx-xxx")
+
+        resp = self._returning_post()
+        self.assertContains(resp, "Cell phone number is required")
+
+        self._returning_post(cell_phone="301-555-0199", tshirt_size="M")
+        signup = self._new_signup()
+        self.assertEqual(signup.cell_phone, "(301) 555-0199")
+        self.assertEqual(signup.tshirt_size, "M")
+
+    def test_uses_the_most_recent_earlier_signup(self):
+        older = Season.objects.create(
+            year=self.season.year - 2, season_type=1, is_current_season=False
+        )
+        SeasonSignup.objects.create(
+            season=older,
+            first_name="Rita",
+            last_name="Oldname",
+            email="rita@test.com",
+            cell_phone="(202) 555-0100",
+            tshirt_size="S",
+            primary_position=SeasonSignup.POSITION_GOALIE,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+        )
+        self._returning_post()
+        self.assertEqual(self._new_signup().last_name, "Returner")
+
+    def test_short_form_keeps_the_linked_player(self):
+        player = Player.objects.create(first_name="Margarita", last_name="Returner")
+        self.previous.linked_player = player
+        self.previous.save(update_fields=["linked_player"])
+        self._returning_post()
+        self.assertEqual(self._new_signup().linked_player, player)
+
+    def test_signups_closed_ignores_lookup(self):
+        self.session.signups_open = False
+        self.session.save(update_fields=["signups_open"])
+        resp = self._lookup()
+        self.assertTemplateUsed(resp, "leagues/draft_signup_closed.html")
+
+
+class SignupReturningFlagTests(DraftTestBase):
+    """is_returning is set at signup, from Wednesday Draft roster history."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("draft_signup", args=[self.season.pk])
+        self.player = Player.objects.create(
+            first_name="Vera", last_name="Veteran", email="vera@test.com"
+        )
+
+    def _roster(self, division_number):
+        division, _ = Division.objects.get_or_create(division=division_number)
+        season = Season.objects.create(
+            year=self.season.year - 1, season_type=1, is_current_season=False
+        )
+        team = Team.objects.create(
+            team_name=f"Old Team {division_number}",
+            team_color="Red",
+            division=division,
+            season=season,
+            is_active=False,
+        )
+        Roster.objects.create(player=self.player, team=team, position1=2)
+
+    def _sign_up(self):
+        self.client.post(
+            self.url,
+            {
+                "first_name": "Vera",
+                "last_name": "Veteran",
+                "email": "vera@test.com",
+                "cell_phone": "2025550143",
+                "tshirt_size": "L",
+                "primary_position": SeasonSignup.POSITION_WING,
+                "secondary_position": SeasonSignup.POSITION_CENTER,
+                "captain_interest": SeasonSignup.CAPTAIN_NO,
+            },
+        )
+        return SeasonSignup.objects.get(season=self.season, email="vera@test.com")
+
+    def test_wednesday_draft_veteran_is_flagged_returning(self):
+        self._roster(3)
+        signup = self._sign_up()
+        self.assertEqual(signup.linked_player, self.player)
+        self.assertTrue(signup.is_returning)
+
+    def test_player_from_another_division_is_not_returning(self):
+        self._roster(1)
+        self.assertFalse(self._sign_up().is_returning)
+
+    def test_brand_new_player_is_not_returning(self):
+        self.player.delete()
+        signup = self._sign_up()
+        self.assertIsNone(signup.linked_player)
+        self.assertFalse(signup.is_returning)
+
+
+class SignupHelperTests(DraftTestBase):
+    def _draft_season(self, year, season_type, emails):
+        season = Season.objects.create(
+            year=year, season_type=season_type, is_current_season=False
+        )
+        DraftSession.objects.create(season=season, state=DraftSession.STATE_COMPLETE)
+        for i, email in enumerate(emails):
+            SeasonSignup.objects.create(
+                season=season,
+                first_name=f"Past{i}",
+                last_name=f"Player{i}",
+                email=email,
+                primary_position=SeasonSignup.POSITION_WING,
+                secondary_position=SeasonSignup.POSITION_ONE_THING,
+            )
+        return season
+
+    def test_phone_hint(self):
+        from leagues.signups import phone_hint
+
+        self.assertEqual(phone_hint("(202) 555-0143"), "0143")
+        self.assertEqual(phone_hint(""), "")
+        self.assertEqual(phone_hint(None), "")
+        # Not a full phone number: four digits would be most of it.
+        self.assertEqual(phone_hint("555-0143"), "")
+
+    def test_masked_phone(self):
+        from leagues.signups import masked_phone
+
+        self.assertEqual(masked_phone("(202) 555-0143"), "xxx-xxx-0143")
+        self.assertEqual(masked_phone("+1 202 555 0143"), "xxx-xxx-0143")
+        self.assertEqual(masked_phone(""), "")
+        self.assertEqual(masked_phone("555-0143"), "")
+
+    def test_season_label(self):
+        from leagues.signups import season_label
+
+        self.assertEqual(season_label(self.season), f"Winter {self.season.year}")
+
+    def test_previous_draft_season_is_the_latest_earlier_one(self):
+        from leagues.signups import previous_draft_season
+
+        year = self.season.year
+        self._draft_season(year - 1, 1, ["a@test.com"])
+        fall = self._draft_season(year - 1, 3, ["b@test.com"])
+        self._draft_season(year + 1, 1, ["future@test.com"])
+        self.assertEqual(previous_draft_season(self.season), fall)
+
+    def test_previous_draft_season_skips_seasons_with_no_signups(self):
+        from leagues.signups import previous_draft_season
+
+        year = self.season.year
+        spring = self._draft_season(year - 1, 1, ["a@test.com"])
+        self._draft_season(year - 1, 3, [])
+        self.assertEqual(previous_draft_season(self.season), spring)
+
+    def test_previous_draft_season_none_for_the_first_draft(self):
+        from leagues.signups import emails_still_to_sign_up, previous_draft_season
+
+        self.assertIsNone(previous_draft_season(self.season))
+        self.assertEqual(emails_still_to_sign_up(self.season), (None, []))
+
+    def test_emails_still_to_sign_up_leaves_out_this_seasons_signups(self):
+        from leagues.signups import emails_still_to_sign_up
+
+        previous = self._draft_season(
+            self.season.year - 1,
+            3,
+            ["new1@test.com", "ALICE@test.com", "", "new1@TEST.com", "new2@test.com"],
+        )
+        season, emails = emails_still_to_sign_up(self.season)
+        self.assertEqual(season, previous)
+        # Alice has signed up again (different capitalisation), the blank
+        # address is dropped, and the repeated address appears once.
+        self.assertEqual(emails, ["new1@test.com", "new2@test.com"])
+
+    def test_announcement_names_the_season_and_link(self):
+        from leagues.signups import signup_announcement
+
+        text = signup_announcement(self.season, "https://example.com/draft/signup/9/")
+        self.assertIn(f"Winter {self.season.year} Wednesday Draft League", text)
+        self.assertIn("https://example.com/draft/signup/9/", text)
+
+
+# ---------------------------------------------------------------------------
+# Admin: sharing the signup link, closing and reopening signups
+# ---------------------------------------------------------------------------
+
+
+class SignupShareAdminTests(DraftTestBase):
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth.models import User
+
+        self.admin_user = User.objects.create_superuser("admin", "admin@test.com", "pw")
+        self.client.force_login(self.admin_user)
+        self.change_url = reverse(
+            "admin:leagues_draftsession_change", args=[self.session.pk]
+        )
+        self.open_url = reverse(
+            "admin:leagues_draftsession_open_signups", args=[self.session.pk]
+        )
+        self.close_url = reverse(
+            "admin:leagues_draftsession_close_signups", args=[self.session.pk]
+        )
+        self.invite_url = reverse(
+            "admin:leagues_draftsession_invite_emails", args=[self.session.pk]
+        )
+        self.signup_link = "http://testserver" + reverse(
+            "draft_signup", args=[self.season.pk]
+        )
+
+    def _previous_season(self, emails):
+        season = Season.objects.create(
+            year=self.season.year - 1, season_type=3, is_current_season=False
+        )
+        DraftSession.objects.create(season=season, state=DraftSession.STATE_COMPLETE)
+        for i, email in enumerate(emails):
+            SeasonSignup.objects.create(
+                season=season,
+                first_name=f"Past{i}",
+                last_name=f"Player{i}",
+                email=email,
+                primary_position=SeasonSignup.POSITION_WING,
+                secondary_position=SeasonSignup.POSITION_ONE_THING,
+            )
+        return season
+
+    def _refresh(self):
+        self.session.refresh_from_db()
+        return self.session
+
+    # ── share panel on the draft session page ──
+
+    def test_open_session_page_shows_full_link_and_announcement(self):
+        resp = self.client.get(self.change_url)
+        self.assertEqual(resp.status_code, 200)
+        share = resp.context["signup_share"]
+        self.assertEqual(share["url"], self.signup_link)
+        self.assertIn(self.signup_link, share["announcement"])
+        self.assertContains(resp, f'data-emails="{self.signup_link}"')
+        self.assertContains(resp, "Copy link")
+        self.assertContains(resp, "Copy announcement")
+        self.assertContains(resp, "Close signups")
+        self.assertEqual(share["signup_count"], self.season.signups.count())
+
+    def test_invite_button_only_when_there_is_an_earlier_season(self):
+        resp = self.client.get(self.change_url)
+        self.assertNotContains(resp, self.invite_url)
+        self._previous_season(["past@test.com"])
+        resp = self.client.get(self.change_url)
+        self.assertContains(resp, self.invite_url)
+        self.assertContains(resp, f"Copy Fall {self.season.year - 1} players")
+
+    def test_closed_session_page_offers_reopen(self):
+        self.session.signups_open = False
+        self.session.save(update_fields=["signups_open"])
+        resp = self.client.get(self.change_url)
+        self.assertContains(resp, "signups are closed")
+        self.assertContains(resp, "Reopen signups")
+        self.assertNotContains(resp, "Copy announcement")
+
+    def test_no_share_panel_once_the_draft_has_started(self):
+        self.session.state = DraftSession.STATE_ACTIVE
+        self.session.save(update_fields=["state"])
+        resp = self.client.get(self.change_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("signup_share", resp.context)
+
+    def test_start_signups_message_carries_the_full_link(self):
+        resp = self.client.post(
+            reverse("admin:leagues_draftsession_start_signups"),
+            {"season_type": 1, "year": self.season.year + 1},
+            follow=True,
+        )
+        season = Season.objects.get(season_type=1, year=self.season.year + 1)
+        link = "http://testserver" + reverse("draft_signup", args=[season.pk])
+        self.assertContains(resp, link)
+        self.assertEqual(resp.context["signup_share"]["url"], link)
+
+    # ── close / reopen ──
+
+    def test_close_and_reopen(self):
+        resp = self.client.post(self.close_url, {"next": self.change_url})
+        self.assertRedirects(resp, self.change_url)
+        self.assertFalse(self._refresh().signups_open)
+
+        resp = self.client.post(self.open_url, {"next": self.change_url})
+        self.assertRedirects(resp, self.change_url)
+        self.assertTrue(self._refresh().signups_open)
+
+    def test_get_changes_nothing(self):
+        self.assertEqual(self.client.get(self.close_url).status_code, 405)
+        self.assertTrue(self._refresh().signups_open)
+        self.session.signups_open = False
+        self.session.save(update_fields=["signups_open"])
+        self.assertEqual(self.client.get(self.open_url).status_code, 405)
+        self.assertFalse(self._refresh().signups_open)
+
+    def test_closing_takes_the_sign_up_link_off_the_menu_at_once(self):
+        from django.core.cache import cache
+
+        from dcstreethockey.context_processors import draft_signup_url
+
+        cache.clear()
+        self.assertIsNotNone(draft_signup_url(None)["draft_signup_url"])
+        self.client.post(self.close_url)
+        self.assertIsNone(draft_signup_url(None)["draft_signup_url"])
+        self.client.post(self.open_url)
+        self.assertIsNotNone(draft_signup_url(None)["draft_signup_url"])
+
+    def test_cannot_reopen_after_the_draw(self):
+        self.session.signups_open = False
+        self.session.state = DraftSession.STATE_DRAW
+        self.session.save(update_fields=["signups_open", "state"])
+        resp = self.client.post(self.open_url, follow=True)
+        self.assertFalse(self._refresh().signups_open)
+        self.assertContains(resp, "already started")
+
+    def test_without_next_goes_to_admin_home(self):
+        resp = self.client.post(self.close_url)
+        self.assertRedirects(resp, reverse("admin:index"))
+
+    def test_next_to_another_site_is_ignored(self):
+        resp = self.client.post(self.close_url, {"next": "https://evil.example/"})
+        self.assertRedirects(resp, reverse("admin:index"))
+
+    def test_unknown_session_is_404(self):
+        url = reverse("admin:leagues_draftsession_close_signups", args=[999999])
+        self.assertEqual(self.client.post(url).status_code, 404)
+
+    def test_staff_without_permission_is_refused(self):
+        from django.contrib.auth.models import User
+
+        staff = User.objects.create_user("helper", "h@test.com", "pw", is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.post(self.close_url).status_code, 403)
+        self.assertTrue(self._refresh().signups_open)
+
+    def test_anonymous_is_sent_to_login(self):
+        self.client.logout()
+        resp = self.client.post(self.close_url)
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/login/", resp["Location"])
+        self.assertTrue(self._refresh().signups_open)
+
+    # ── last season's emails ──
+
+    def test_invite_emails_lists_players_still_to_sign_up(self):
+        self._previous_season(["past@test.com", self.cap1.email])
+        resp = self.client.get(self.invite_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["emails"], ["past@test.com"])
+        self.assertContains(resp, 'data-emails="past@test.com"')
+        self.assertContains(resp, "1 email address.")
+        self.assertContains(resp, "Back to the Winter")
+
+    def test_invite_emails_when_everyone_has_signed_up(self):
+        self._previous_season([self.cap1.email])
+        resp = self.client.get(self.invite_url)
+        self.assertEqual(resp.context["emails"], [])
+        self.assertContains(resp, "has already signed up for")
+
+    def test_invite_emails_with_no_earlier_season(self):
+        resp = self.client.get(self.invite_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "no earlier draft season")
+
+
+# ---------------------------------------------------------------------------
+# Approval: known emails go straight in, new ones wait for the commissioner
+# ---------------------------------------------------------------------------
+
+
+class SignupApprovalTests(DraftTestBase):
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth.models import User
+        from django.core.cache import cache
+
+        cache.clear()
+        self.url = reverse("draft_signup", args=[self.season.pk])
+        self.admin_user = User.objects.create_superuser("admin", "admin@test.com", "pw")
+
+    def _data(self, email="stranger@test.com", first="Sam", last="Stranger"):
+        return {
+            "first_name": first,
+            "last_name": last,
+            "email": email,
+            "cell_phone": "2025550143",
+            "tshirt_size": "L",
+            "primary_position": SeasonSignup.POSITION_WING,
+            "secondary_position": SeasonSignup.POSITION_CENTER,
+            "captain_interest": SeasonSignup.CAPTAIN_NO,
+        }
+
+    def _sign_up(self, **kwargs):
+        data = self._data(**kwargs)
+        resp = self.client.post(self.url, data)
+        return resp, SeasonSignup.objects.get(season=self.season, email=data["email"])
+
+    def _waiting(self):
+        return SeasonSignup.objects.create(
+            season=self.season,
+            first_name="Wendy",
+            last_name="Waiting",
+            email="wendy@test.com",
+            primary_position=SeasonSignup.POSITION_WING,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+            is_approved=False,
+        )
+
+    # ── who waits ──
+
+    def test_new_email_waits_for_approval(self):
+        import leagues.draft_views as draft_views_module
+
+        draft_views_module._broadcast_state_change.reset_mock()
+        resp, signup = self._sign_up()
+        self.assertFalse(signup.is_approved)
+        self.assertTrue(resp.context["pending_approval"])
+        self.assertContains(resp, "you're on the list")
+        self.assertContains(resp, "once you're approved")
+        self.assertNotContains(resp, "You're signed up!")
+        # Nothing new for the public board to show yet.
+        draft_views_module._broadcast_state_change.assert_not_called()
+
+    def test_email_on_a_player_record_is_approved(self):
+        Player.objects.create(
+            first_name="Samuel", last_name="Other", email="Stranger@test.com"
+        )
+        resp, signup = self._sign_up()
+        self.assertTrue(signup.is_approved)
+        self.assertFalse(resp.context["pending_approval"])
+        self.assertContains(resp, "You're signed up!")
+
+    def test_email_from_an_earlier_approved_signup_is_approved(self):
+        old = Season.objects.create(year=self.season.year - 1, season_type=1)
+        SeasonSignup.objects.create(
+            season=old,
+            first_name="Sam",
+            last_name="Stranger",
+            email="stranger@test.com",
+            primary_position=SeasonSignup.POSITION_WING,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+        )
+        _, signup = self._sign_up()
+        self.assertTrue(signup.is_approved)
+
+    def test_matching_name_with_a_new_email_still_waits(self):
+        """Names are public on the stats pages, so a name proves nothing."""
+        player = Player.objects.create(
+            first_name="Sam", last_name="Stranger", email="real.sam@test.com"
+        )
+        _, signup = self._sign_up()
+        self.assertEqual(signup.linked_player, player)
+        self.assertFalse(signup.is_approved)
+
+    def test_an_earlier_signup_that_was_never_approved_earns_no_trust(self):
+        from leagues.signups import is_known_email, previous_signup_for_email
+
+        old = Season.objects.create(year=self.season.year - 1, season_type=1)
+        SeasonSignup.objects.create(
+            season=old,
+            first_name="Junk",
+            last_name="Entry",
+            email="stranger@test.com",
+            primary_position=SeasonSignup.POSITION_WING,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+            is_approved=False,
+        )
+        self.assertFalse(is_known_email("stranger@test.com", self.season))
+        self.assertIsNone(previous_signup_for_email("stranger@test.com", self.season))
+        # ...so the lookup box doesn't welcome it back either.
+        resp = self.client.post(
+            self.url, {"step": "lookup", "email": "stranger@test.com"}
+        )
+        self.assertIsNone(resp.context["returning"])
+
+    def test_is_known_email_blank(self):
+        from leagues.signups import is_known_email
+
+        self.assertFalse(is_known_email("", self.season))
+        self.assertFalse(is_known_email(None, self.season))
+
+    # ── waiting signups stay out of the draft ──
+
+    def test_waiting_signup_is_not_counted_or_listed(self):
+        signup = self._waiting()
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.context["signup_count"], 11)
+        state = _session_state_payload(self.session)
+        self.assertNotIn(signup.pk, [p["id"] for p in state["available_players"]])
+        self.assertEqual(_draft_advisory(self.session)["total_signups"], 11)
+
+    def test_waiting_signup_cannot_be_drafted(self):
+        signup = self._waiting()
+        self.session.state = DraftSession.STATE_ACTIVE
+        self.session.save(update_fields=["state"])
+        resp = self._post_pick(
+            signup.pk, commissioner_token=self.session.commissioner_token
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(DraftPick.objects.filter(signup=signup).exists())
+
+    def test_waiting_signup_blocks_a_second_signup_with_the_same_email(self):
+        self._waiting()
+        resp = self.client.post(self.url, self._data(email="wendy@test.com"))
+        self.assertContains(resp, "already signed up")
+
+    def test_waiting_signups_are_not_invited_next_season(self):
+        from leagues.signups import emails_still_to_sign_up
+
+        self._waiting()
+        DraftSession.objects.filter(pk=self.session.pk).update(signups_open=False)
+        later = Season.objects.create(year=self.season.year + 1, season_type=1)
+        _, emails = emails_still_to_sign_up(later)
+        self.assertIn(self.cap1.email, emails)
+        self.assertNotIn("wendy@test.com", emails)
+
+    # ── the commissioner's buttons ──
+
+    def test_approve_button(self):
+        signup = self._waiting()
+        self.client.force_login(self.admin_user)
+        url = reverse("admin:leagues_seasonsignup_approve", args=[signup.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+        signup.refresh_from_db()
+        self.assertFalse(signup.is_approved)
+
+        resp = self.client.post(url, follow=True)
+        self.assertRedirects(resp, reverse("admin:index"))
+        signup.refresh_from_db()
+        self.assertTrue(signup.is_approved)
+        self.assertContains(resp, "Wendy Waiting is approved")
+
+    def test_remove_button_deletes_a_waiting_signup(self):
+        signup = self._waiting()
+        self.client.force_login(self.admin_user)
+        url = reverse("admin:leagues_seasonsignup_remove_waiting", args=[signup.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.assertTrue(SeasonSignup.objects.filter(pk=signup.pk).exists())
+
+        self.client.post(url)
+        self.assertFalse(SeasonSignup.objects.filter(pk=signup.pk).exists())
+
+    def test_remove_button_never_deletes_an_approved_signup(self):
+        self.client.force_login(self.admin_user)
+        url = reverse(
+            "admin:leagues_seasonsignup_remove_waiting", args=[self.players[0].pk]
+        )
+        resp = self.client.post(url, follow=True)
+        self.assertTrue(SeasonSignup.objects.filter(pk=self.players[0].pk).exists())
+        self.assertContains(resp, "already approved")
+
+    def test_buttons_refuse_staff_without_permission_and_anonymous(self):
+        from django.contrib.auth.models import User
+
+        signup = self._waiting()
+        approve = reverse("admin:leagues_seasonsignup_approve", args=[signup.pk])
+        remove = reverse("admin:leagues_seasonsignup_remove_waiting", args=[signup.pk])
+        self.assertEqual(self.client.post(approve).status_code, 302)
+
+        staff = User.objects.create_user("helper", "h@test.com", "pw", is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.post(approve).status_code, 403)
+        self.assertEqual(self.client.post(remove).status_code, 403)
+        signup.refresh_from_db()
+        self.assertFalse(signup.is_approved)
+
+    def test_buttons_404_for_an_unknown_signup(self):
+        self.client.force_login(self.admin_user)
+        url = reverse("admin:leagues_seasonsignup_approve", args=[999999])
+        self.assertEqual(self.client.post(url).status_code, 404)
+
+    def test_approve_selected_action(self):
+        signup = self._waiting()
+        self.client.force_login(self.admin_user)
+        resp = self.client.post(
+            reverse("admin:leagues_seasonsignup_changelist"),
+            {
+                "action": "approve_signups",
+                "_selected_action": [str(signup.pk), str(self.cap1.pk)],
+            },
+            follow=True,
+        )
+        signup.refresh_from_db()
+        self.assertTrue(signup.is_approved)
+        self.assertContains(resp, "1 signup approved.")
+
+    def test_signup_list_points_at_who_is_waiting(self):
+        self._waiting()
+        self.client.force_login(self.admin_user)
+        resp = self.client.get(reverse("admin:leagues_seasonsignup_changelist"))
+        self.assertContains(resp, "1 new signup is waiting for approval")
+        self.assertContains(resp, "is_approved__exact=0")
+
+    def test_draft_session_page_mentions_who_is_waiting(self):
+        self._waiting()
+        self.client.force_login(self.admin_user)
+        resp = self.client.get(
+            reverse("admin:leagues_draftsession_change", args=[self.session.pk])
+        )
+        self.assertEqual(resp.context["signup_share"]["waiting_count"], 1)
+        self.assertEqual(resp.context["signup_share"]["signup_count"], 11)
+        self.assertContains(resp, "1 new player waiting for approval")
+
+    # ── the email to the commissioner ──
+
+    def test_no_email_unless_an_address_is_configured(self):
+        from django.core import mail
+
+        self._sign_up()
+        self.assertEqual(mail.outbox, [])
+
+    @override_settings(DRAFT_SIGNUP_NOTIFY_EMAIL="wayne@example.com")
+    def test_new_player_emails_the_commissioner(self):
+        from django.core import mail
+
+        self._sign_up()
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.to, ["wayne@example.com"])
+        self.assertIn("Sam Stranger", message.subject)
+        self.assertIn("stranger@test.com", message.body)
+        self.assertIn("no earlier record", message.body)
+        self.assertIn("http://testserver" + reverse("admin:index"), message.body)
+        # The phone number stays out of email.
+        self.assertNotIn("555-0143", message.body)
+
+    @override_settings(DRAFT_SIGNUP_NOTIFY_EMAIL="wayne@example.com")
+    def test_known_player_sends_no_email(self):
+        from django.core import mail
+
+        Player.objects.create(first_name="S", last_name="S", email="stranger@test.com")
+        self._sign_up()
+        self.assertEqual(mail.outbox, [])
+
+    @override_settings(DRAFT_SIGNUP_NOTIFY_EMAIL="wayne@example.com")
+    def test_a_burst_of_signups_sends_one_email(self):
+        from django.core import mail
+        from django.core.cache import cache
+
+        self._sign_up(email="one@test.com")
+        self._sign_up(email="two@test.com", first="Tina", last="Two")
+        self.assertEqual(len(mail.outbox), 1)
+        # Once the quiet period is over the next email says how many wait.
+        cache.clear()
+        self._sign_up(email="three@test.com", first="Theo", last="Three")
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("3 new players to approve", mail.outbox[1].subject)
+
+    @override_settings(DRAFT_SIGNUP_NOTIFY_EMAIL="wayne@example.com")
+    def test_email_says_when_the_name_matches_a_player(self):
+        from django.core import mail
+
+        Player.objects.create(
+            first_name="Sam", last_name="Stranger", email="real.sam@test.com"
+        )
+        self._sign_up()
+        self.assertIn("name matches an existing player", mail.outbox[0].body)
+
+    @override_settings(DRAFT_SIGNUP_NOTIFY_EMAIL="wayne@example.com")
+    def test_a_failing_mail_server_never_breaks_the_signup(self):
+        with patch("leagues.signups.send_mail", side_effect=OSError("down")):
+            resp, signup = self._sign_up()
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(signup.is_approved)
+
+
+# ---------------------------------------------------------------------------
+# Spam checks on the public signup form
+# ---------------------------------------------------------------------------
+
+
+@override_settings(SIGNUP_BOT_CHECKS=True)
+class SignupSpamCheckTests(DraftTestBase):
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+        self.url = reverse("draft_signup", args=[self.season.pk])
+
+    def _stamp(self, seconds_ago=30):
+        import time
+
+        from django.core import signing
+
+        return signing.dumps(
+            int(time.time()) - seconds_ago, salt="draft-signup-started"
+        )
+
+    def _data(self, email="new@test.com", **overrides):
+        data = {
+            "first_name": "New",
+            "last_name": "Player",
+            "email": email,
+            "cell_phone": "2025550143",
+            "tshirt_size": "L",
+            "primary_position": SeasonSignup.POSITION_WING,
+            "secondary_position": SeasonSignup.POSITION_CENTER,
+            "captain_interest": SeasonSignup.CAPTAIN_NO,
+            "started": self._stamp(),
+            "confirm_entry": "",
+        }
+        data.update(overrides)
+        return data
+
+    def _saved(self, email="new@test.com"):
+        return SeasonSignup.objects.filter(season=self.season, email=email).exists()
+
+    def test_form_carries_the_stamp_and_the_hidden_field(self):
+        resp = self.client.get(self.url)
+        # Once in the lookup box, once in the full form.
+        self.assertContains(resp, 'name="started"', count=2)
+        self.assertContains(resp, 'name="confirm_entry"', count=2)
+        self.assertContains(resp, 'tabindex="-1"')
+
+    def test_a_normal_signup_goes_through(self):
+        resp = self.client.post(self.url, self._data())
+        self.assertTrue(resp.context["submitted"])
+        self.assertTrue(self._saved())
+
+    def test_the_stamp_on_the_page_is_accepted_after_a_moment(self):
+        token = self.client.get(self.url).context["started_token"]
+        with patch("leagues.signups.MIN_SECONDS_ON_FORM", 0):
+            self.client.post(self.url, self._data(started=token))
+        self.assertTrue(self._saved())
+
+    def test_hidden_field_filled_in_saves_nothing_but_looks_successful(self):
+        resp = self.client.post(self.url, self._data(confirm_entry="buy pills"))
+        self.assertContains(resp, "You're signed up!")
+        self.assertFalse(self._saved())
+
+    def test_missing_or_forged_stamp_is_refused(self):
+        for stamp in ("", "not-a-real-stamp"):
+            with self.subTest(stamp=stamp):
+                resp = self.client.post(self.url, self._data(started=stamp))
+                self.assertContains(resp, "Please try again")
+                self.assertFalse(self._saved())
+
+    def test_answering_instantly_is_refused(self):
+        resp = self.client.post(self.url, self._data(started=self._stamp(0)))
+        self.assertContains(resp, "very quick")
+        self.assertFalse(self._saved())
+        # What they typed is still in the form for the second try.
+        self.assertContains(resp, 'value="new@test.com"')
+
+    def test_a_form_left_open_for_days_is_asked_to_resubmit(self):
+        resp = self.client.post(
+            self.url, self._data(started=self._stamp(3 * 24 * 60 * 60))
+        )
+        self.assertContains(resp, "open for a long time")
+        self.assertFalse(self._saved())
+        # The page they get back has a fresh stamp, so trying again works.
+        with patch("leagues.signups.MIN_SECONDS_ON_FORM", 0):
+            self.client.post(
+                self.url, self._data(started=resp.context["started_token"])
+            )
+        self.assertTrue(self._saved())
+
+    def test_refused_short_form_stays_the_short_form(self):
+        old = Season.objects.create(year=self.season.year - 1, season_type=1)
+        SeasonSignup.objects.create(
+            season=old,
+            first_name="Rita",
+            last_name="Returner",
+            email="rita@test.com",
+            cell_phone="(202) 555-0143",
+            tshirt_size="L",
+            primary_position=SeasonSignup.POSITION_WING,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+        )
+        resp = self.client.post(
+            self.url,
+            {
+                "step": "returning",
+                "email": "rita@test.com",
+                "primary_position": SeasonSignup.POSITION_WING,
+                "secondary_position": SeasonSignup.POSITION_ONE_THING,
+                "captain_interest": SeasonSignup.CAPTAIN_NO,
+                "started": self._stamp(0),
+            },
+        )
+        self.assertContains(resp, "very quick")
+        self.assertIsNotNone(resp.context["returning"])
+
+    def test_links_are_refused(self):
+        for field, value in (
+            ("notes", "see https://spam.example"),
+            ("first_name", "www.spam.example"),
+            ("last_name", "HTTP://SPAM"),
+        ):
+            with self.subTest(field=field):
+                resp = self.client.post(self.url, self._data(**{field: value}))
+                self.assertContains(resp, "links aren")
+                self.assertFalse(self._saved())
+
+    def test_overlong_and_malformed_values_are_refused(self):
+        cases = (
+            ({"first_name": "A" * 31}, "at most 30 characters"),
+            ({"notes": "n" * 501}, "under 500 characters"),
+            ({"email": "not-an-email"}, "valid email address"),
+        )
+        for overrides, message in cases:
+            with self.subTest(overrides=list(overrides)):
+                resp = self.client.post(self.url, self._data(**overrides))
+                self.assertContains(resp, message)
+        self.assertEqual(SeasonSignup.objects.filter(season=self.season).count(), 11)
+
+    def test_signups_per_visitor_are_limited(self):
+        with patch("leagues.signups.SIGNUPS_PER_HOUR", 2):
+            for i in range(3):
+                resp = self.client.post(self.url, self._data(email=f"p{i}@test.com"))
+        self.assertContains(resp, "Too many signups")
+        self.assertTrue(self._saved("p1@test.com"))
+        self.assertFalse(self._saved("p2@test.com"))
+
+    def test_the_limit_is_per_visitor(self):
+        with patch("leagues.signups.SIGNUPS_PER_HOUR", 1):
+            self.client.post(
+                self.url, self._data(email="a@test.com"), HTTP_X_FORWARDED_FOR="1.1.1.1"
+            )
+            self.client.post(
+                self.url, self._data(email="b@test.com"), HTTP_X_FORWARDED_FOR="1.1.1.1"
+            )
+            self.client.post(
+                self.url,
+                self._data(email="c@test.com"),
+                HTTP_X_FORWARDED_FOR="2.2.2.2, 10.0.0.1",
+            )
+        self.assertTrue(self._saved("a@test.com"))
+        self.assertFalse(self._saved("b@test.com"))
+        self.assertTrue(self._saved("c@test.com"))
+
+    def test_refused_signups_do_not_use_up_the_allowance(self):
+        with patch("leagues.signups.SIGNUPS_PER_HOUR", 1):
+            self.client.post(self.url, self._data(first_name=""))
+            self.client.post(self.url, self._data())
+        self.assertTrue(self._saved())
+
+    def test_lookups_per_visitor_are_limited(self):
+        with patch("leagues.signups.LOOKUPS_PER_HOUR", 2):
+            for i in range(3):
+                resp = self.client.post(
+                    self.url,
+                    {
+                        "step": "lookup",
+                        "email": f"guess{i}@test.com",
+                        "started": self._stamp(),
+                    },
+                )
+        self.assertContains(resp, "Too many lookups")
+        self.assertIsNone(resp.context["returning"])
+
+    def test_client_ip(self):
+        from django.test import RequestFactory
+
+        from leagues.signups import client_ip
+
+        factory = RequestFactory()
+        self.assertEqual(
+            client_ip(factory.get("/", HTTP_X_FORWARDED_FOR="9.9.9.9, 10.0.0.1")),
+            "9.9.9.9",
+        )
+        self.assertEqual(client_ip(factory.get("/")), "127.0.0.1")
+
+
+# ---------------------------------------------------------------------------
+# Home page banner while signups are open
+# ---------------------------------------------------------------------------
+
+
+class SignupBannerTests(DraftTestBase):
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def _banner(self):
+        """The banner as the home page renders it. The home view itself uses
+        a PostgreSQL-only query, so it can't run on the SQLite test database."""
+        from django.template.loader import render_to_string
+
+        from dcstreethockey.context_processors import draft_signup_url
+
+        return render_to_string("core/signup_banner.html", draft_signup_url(None))
+
+    def test_banner_shows_while_signups_are_open(self):
+        html = self._banner()
+        self.assertIn("signup-banner-button", html)
+        self.assertIn(f"Winter {self.season.year} Wednesday Draft League", html)
+        self.assertIn(
+            'href="{}"'.format(reverse("draft_signup", args=[self.season.pk])), html
+        )
+
+    def test_no_banner_when_signups_are_closed(self):
+        self.session.signups_open = False
+        self.session.save(update_fields=["signups_open"])
+        self.assertEqual(self._banner().strip(), "")
+
+    def test_home_page_includes_the_banner(self):
+        from django.template.loader import get_template
+
+        source = get_template("core/home.html").template.source
+        self.assertIn('{% include "core/signup_banner.html" %}', source)
+
+    def test_banner_is_only_on_the_home_page(self):
+        resp = self.client.get(reverse("draft_sessions_list"))
+        self.assertNotContains(resp, "signup-banner-button")
+
+
+# ---------------------------------------------------------------------------
+# Moving a draft to a different season (the wrong one was picked)
+# ---------------------------------------------------------------------------
+
+
+class MoveDraftSeasonTests(DraftTestBase):
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth.models import User
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.admin_user = User.objects.create_superuser("admin", "admin@test.com", "pw")
+        self.spring = Season.objects.create(
+            year=self.season.year, season_type=1, is_current_season=False
+        )
+
+    def _change_season(self):
+        self.client.force_login(self.admin_user)
+        url = reverse("admin:leagues_draftsession_change", args=[self.session.pk])
+        form = self.client.get(url).context["adminform"].form
+        data = {
+            name: ("" if value is None else value)
+            for name, value in form.initial.items()
+        }
+        data["season"] = self.spring.pk
+        if data.get("signups_open"):
+            data["signups_open"] = "on"
+        else:
+            data.pop("signups_open", None)
+        for prefix in ("rounds", "teams"):
+            data.update(
+                {
+                    f"{prefix}-TOTAL_FORMS": 0,
+                    f"{prefix}-INITIAL_FORMS": 0,
+                    f"{prefix}-MIN_NUM_FORMS": 0,
+                    f"{prefix}-MAX_NUM_FORMS": 1000,
+                }
+            )
+        return self.client.post(url, data, follow=True)
+
+    def test_changing_the_season_brings_the_signups_along(self):
+        old_season_id = self.season.pk
+        resp = self._change_season()
+        self.assertEqual(resp.status_code, 200)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.season, self.spring)
+        self.assertEqual(self.spring.signups.count(), 11)
+        self.assertEqual(
+            SeasonSignup.objects.filter(season_id=old_season_id).count(), 0
+        )
+        self.assertContains(resp, f"This draft is now Spring {self.spring.year}")
+        self.assertContains(resp, "11 signups moved")
+
+    def test_saving_without_changing_the_season_moves_nothing(self):
+        self.spring = self.season
+        resp = self._change_season()
+        self.assertNotContains(resp, "This draft is now")
+        self.assertEqual(self.season.signups.count(), 11)
+
+    def test_move_helper_clears_the_menu_link(self):
+        from dcstreethockey.context_processors import draft_signup_url
+        from leagues.signups import move_draft_to_season
+
+        old_link = draft_signup_url(None)["draft_signup_url"]
+        old_season_id = self.season.pk
+        self.session.season = self.spring
+        self.session.save(update_fields=["season"])
+        self.assertEqual(move_draft_to_season(self.session, old_season_id), 11)
+        new = draft_signup_url(None)
+        self.assertNotEqual(new["draft_signup_url"], old_link)
+        self.assertEqual(new["draft_signup_label"], f"Spring {self.spring.year}")
+
+    def test_old_signup_link_lands_on_the_open_form(self):
+        old_url = reverse("draft_signup", args=[self.season.pk])
+        self._change_season()
+        self.client.logout()
+        resp = self.client.get(old_url)
+        self.assertRedirects(resp, reverse("draft_signup", args=[self.spring.pk]))
+
+    def test_link_to_a_season_with_no_draft_is_404_when_nothing_is_open(self):
+        self.session.signups_open = False
+        self.session.save(update_fields=["signups_open"])
+        resp = self.client.get(reverse("draft_signup", args=[self.spring.pk]))
+        self.assertEqual(resp.status_code, 404)
