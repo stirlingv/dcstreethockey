@@ -33,8 +33,12 @@ SETUP → DRAW → ACTIVE ↔ PAUSED → COMPLETE
 
 ### 1. Open signups (creates the season too)
 On the admin home page, **Wednesday Draft Signups → Open signups for next season**
-(or **Wednesday Draft → Setup Draft → Open Signups for Next Season**). Confirm the
-suggested season and year and click **Open Signups**. This creates the `Season` if
+(or **Wednesday Draft → Setup Draft → Open Signups for Next Season**). Click the
+one button, **Open signups for <season>**. A season is named for the time of year
+most of its games are played in: `expected_next_draft_season` in `leagues/signups.py`
+estimates that from the Wednesday schedule (a break after the last scheduled game,
+then a season as long as recent ones really ran). "Choose a different season" is
+tucked underneath, and picking any other season asks for a second click. This creates the `Season` if
 needed and its `DraftSession` with `signups_open=True`. Do not create the season by
 hand, and never touch `is_current_season`: nothing reads it, and the site works out
 the current season from the schedule (`leagues/seasons.py`).

@@ -3900,55 +3900,30 @@ class FinalizeDraftWarningsTests(DraftTestBase):
 class StartSignupsAdminTests(DraftTestBase):
     def setUp(self):
         super().setUp()
+        import datetime as _dt
+
         from django.contrib.auth.models import User
 
         admin_user = User.objects.create_superuser("admin", "admin@test.com", "pw")
         self.client.force_login(admin_user)
         self.url = reverse("admin:leagues_draftsession_start_signups")
+        # Late January with nothing on the Wednesday schedule: the next
+        # season would start in February and be played mostly in the spring,
+        # so Spring of next year is the expected season and opens without
+        # the "are you sure?" step. (How the expected season is worked out is
+        # tested in OpenSignupsSeasonGuardTests.)
+        now = patch(
+            "leagues.admin._today",
+            return_value=_dt.date(self.season.year + 1, 1, 20),
+        )
+        now.start()
+        self.addCleanup(now.stop)
 
     def test_get_renders_form_with_suggested_next_season(self):
-        # Base fixture season is Winter (4) of the current year, so the
-        # season after the latest draft is Spring (1) of next year — later
-        # than anything the calendar could suggest this year.
         resp = self.client.get(self.url)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.context["suggested_type"], 1)
         self.assertEqual(resp.context["suggested_year"], self.season.year + 1)
-
-    def test_suggestion_skips_past_seasons_when_league_missed_one(self):
-        """A league that skipped seasons shouldn't be offered a stale one."""
-        from unittest.mock import patch
-        import datetime as _dt
-
-        from leagues.admin import _next_draft_season
-
-        # Latest draft was Spring (1); "now" is August, i.e. Summer.
-        self.season.season_type = 1
-        self.season.year = 2026
-        self.season.save(update_fields=["season_type", "year"])
-
-        august = _dt.datetime(2026, 8, 12, tzinfo=_dt.timezone.utc)
-        with patch("leagues.admin.timezone.now", return_value=august):
-            season_type, year = _next_draft_season()
-
-        # Fall 2026, not Summer 2026 which is already under way
-        self.assertEqual((season_type, year), (3, 2026))
-
-    def test_suggestion_rolls_into_next_year_after_winter(self):
-        from unittest.mock import patch
-        import datetime as _dt
-
-        from leagues.admin import _next_draft_season
-
-        self.season.season_type = 4
-        self.season.year = 2026
-        self.season.save(update_fields=["season_type", "year"])
-
-        december = _dt.datetime(2026, 12, 3, tzinfo=_dt.timezone.utc)
-        with patch("leagues.admin.timezone.now", return_value=december):
-            season_type, year = _next_draft_season()
-
-        self.assertEqual((season_type, year), (1, 2027))
 
     def test_post_creates_season_and_open_session(self):
         year = self.season.year + 1
@@ -3979,7 +3954,8 @@ class StartSignupsAdminTests(DraftTestBase):
         existing = Season.objects.create(
             season_type=2, year=year, is_current_season=False
         )
-        self.client.post(self.url, {"season_type": 2, "year": year})
+        # Not the expected season, so it takes the confirming click.
+        self.client.post(self.url, {"season_type": 2, "year": year, "confirm": "1"})
         self.assertEqual(Season.objects.filter(season_type=2, year=year).count(), 1)
         self.assertTrue(DraftSession.objects.filter(season=existing).exists())
 
@@ -6218,6 +6194,8 @@ class SignupBannerTests(DraftTestBase):
         html = self._banner()
         self.assertIn("signup-banner-button", html)
         self.assertIn(f"Winter {self.season.year} Wednesday Draft League", html)
+        # The button says what to do; the banner doesn't explain it as well.
+        self.assertNotIn("Played before", html)
         self.assertIn(
             'href="{}"'.format(reverse("draft_signup", args=[self.season.pk])), html
         )
@@ -6324,3 +6302,247 @@ class MoveDraftSeasonTests(DraftTestBase):
         self.session.save(update_fields=["signups_open"])
         resp = self.client.get(reverse("draft_signup", args=[self.spring.pk]))
         self.assertEqual(resp.status_code, 404)
+
+
+# ---------------------------------------------------------------------------
+# Admin: opening signups for the right season
+# ---------------------------------------------------------------------------
+
+
+class ExpectedDraftSeasonTests(TestCase):
+    """A season is named for the time of year most of its games are played
+    in, worked out from the Wednesday schedule."""
+
+    def setUp(self):
+        self.wednesday = Division.objects.create(division=3)
+        self.sunday = Division.objects.create(division=1)
+
+    def _season(self, season_type, year, first, last, division=None):
+        """A season with a game every week from `first` to `last`."""
+        season, _ = Season.objects.get_or_create(
+            season_type=season_type,
+            year=year,
+            defaults={"is_current_season": False},
+        )
+        day = first
+        while day <= last:
+            Week.objects.create(
+                division=division or self.wednesday, season=season, date=day
+            )
+            day += datetime.timedelta(days=7)
+        return season
+
+    def _expected(self, today):
+        from leagues.signups import expected_next_draft_season
+
+        return expected_next_draft_season(today)
+
+    def _name(self, today):
+        from leagues.signups import season_name
+
+        expected = self._expected(today)
+        return season_name(expected["season_type"], expected["year"])
+
+    def test_calendar_season(self):
+        from leagues.signups import calendar_season
+
+        d = datetime.date
+        self.assertEqual(calendar_season(d(2027, 3, 1)), (1, 2027))
+        self.assertEqual(calendar_season(d(2027, 5, 31)), (1, 2027))
+        self.assertEqual(calendar_season(d(2027, 6, 1)), (2, 2027))
+        self.assertEqual(calendar_season(d(2027, 9, 15)), (3, 2027))
+        self.assertEqual(calendar_season(d(2026, 12, 18)), (4, 2026))
+        # A winter keeps the year it started in.
+        self.assertEqual(calendar_season(d(2027, 1, 4)), (4, 2026))
+        self.assertEqual(calendar_season(d(2027, 2, 28)), (4, 2026))
+
+    def test_signups_opened_during_december_playoffs_are_for_spring(self):
+        """December 2026: the Fall season's playoffs run into January, the
+        next season starts after a break and is played mostly in the spring."""
+        self._season(3, 2026, datetime.date(2026, 9, 9), datetime.date(2027, 1, 6))
+        expected = self._expected(datetime.date(2026, 12, 16))
+        self.assertEqual((expected["season_type"], expected["year"]), (1, 2027))
+        # Starts a break after the last scheduled game, not after today.
+        self.assertEqual(expected["starts"], datetime.date(2027, 1, 20))
+        self.assertEqual(expected["ends"], datetime.date(2027, 5, 19))
+
+    def test_no_schedule_counts_from_today(self):
+        expected = self._expected(datetime.date(2027, 6, 1))
+        self.assertEqual(expected["starts"], datetime.date(2027, 6, 15))
+        self.assertEqual((expected["season_type"], expected["year"]), (2, 2027))
+
+    def test_a_finished_schedule_counts_from_today(self):
+        self._season(3, 2026, datetime.date(2026, 9, 9), datetime.date(2026, 12, 2))
+        expected = self._expected(datetime.date(2027, 4, 1))
+        self.assertEqual(expected["starts"], datetime.date(2027, 4, 15))
+
+    def test_season_length_and_break_come_from_recent_seasons(self):
+        d = datetime.date
+        # Three seasons of 20 weeks (140 days) with 4 weeks off in between.
+        self._season(1, 2025, d(2025, 1, 1), d(2025, 5, 21))
+        self._season(3, 2025, d(2025, 6, 18), d(2025, 11, 5))
+        self._season(1, 2026, d(2025, 12, 3), d(2026, 4, 22))
+        expected = self._expected(d(2026, 4, 1))
+        self.assertEqual(expected["starts"], d(2026, 5, 20))
+        self.assertEqual(expected["ends"], d(2026, 10, 7))
+        self.assertEqual(self._name(d(2026, 4, 1)), "Summer 2026")
+
+    def test_other_divisions_schedules_are_ignored(self):
+        self._season(
+            3,
+            2026,
+            datetime.date(2026, 9, 6),
+            datetime.date(2027, 6, 6),
+            division=self.sunday,
+        )
+        expected = self._expected(datetime.date(2026, 12, 16))
+        self.assertEqual(expected["starts"], datetime.date(2026, 12, 30))
+
+    def test_a_season_already_drafted_is_skipped(self):
+        """Spring 2027 was drafted in January but its games aren't on the
+        schedule yet: the next draft is for the season after it."""
+        self._season(3, 2026, datetime.date(2026, 9, 9), datetime.date(2027, 1, 6))
+        spring = Season.objects.create(season_type=1, year=2027)
+        DraftSession.objects.create(
+            season=spring,
+            state=DraftSession.STATE_COMPLETE,
+            finalized_at=datetime.datetime(2027, 1, 12, tzinfo=datetime.timezone.utc),
+        )
+        self.assertEqual(self._name(datetime.date(2027, 1, 14)), "Summer 2027")
+
+    def test_a_draft_that_is_not_finalized_is_still_the_expected_one(self):
+        self._season(3, 2026, datetime.date(2026, 9, 9), datetime.date(2027, 1, 6))
+        DraftSession.objects.create(
+            season=Season.objects.create(season_type=1, year=2027), signups_open=True
+        )
+        self.assertEqual(self._name(datetime.date(2026, 12, 20)), "Spring 2027")
+
+    def test_reason_reads_as_a_sentence(self):
+        from leagues.signups import expected_season_reason
+
+        self._season(3, 2026, datetime.date(2026, 9, 9), datetime.date(2027, 1, 6))
+        reason = expected_season_reason(self._expected(datetime.date(2026, 12, 16)))
+        self.assertIn("from about January to May 2027", reason)
+        self.assertIn("played in the spring", reason)
+        # A stretch that crosses New Year names both years.
+        reason = expected_season_reason(
+            {
+                "season_type": 4,
+                "year": 2026,
+                "starts": datetime.date(2026, 11, 20),
+                "ends": datetime.date(2027, 3, 19),
+            }
+        )
+        self.assertIn("November 2026 to March 2027", reason)
+
+
+class OpenSignupsSeasonGuardTests(DraftTestBase):
+    """December 2026: the Fall 2026 Wednesday season finishes on 6 January,
+    so the next draft is for Spring 2027."""
+
+    def setUp(self):
+        super().setUp()
+        import datetime as _dt
+
+        from django.contrib.auth.models import User
+
+        self.season.season_type = 3
+        self.season.year = 2026
+        self.season.save(update_fields=["season_type", "year"])
+        wednesday = Division.objects.create(division=3)
+        day = _dt.date(2026, 9, 9)
+        while day <= _dt.date(2027, 1, 6):
+            Week.objects.create(division=wednesday, season=self.season, date=day)
+            day += _dt.timedelta(days=7)
+
+        now = patch("leagues.admin._today", return_value=_dt.date(2026, 12, 16))
+        now.start()
+        self.addCleanup(now.stop)
+
+        self.client.force_login(
+            User.objects.create_superuser("admin", "admin@test.com", "pw")
+        )
+        self.url = reverse("admin:leagues_draftsession_start_signups")
+
+    def _post(self, season_type, year, **extra):
+        return self.client.post(
+            self.url, {"season_type": season_type, "year": year, **extra}
+        )
+
+    def _draft_exists(self, season_type, year):
+        return DraftSession.objects.filter(
+            season__season_type=season_type, season__year=year
+        ).exists()
+
+    def test_page_leads_with_one_button_for_the_expected_season(self):
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.context["suggested_name"], "Spring 2027")
+        self.assertContains(resp, "Open signups for Spring 2027")
+        # The button carries the season itself, with no dropdown to get wrong.
+        self.assertContains(resp, '<input type="hidden" name="season_type" value="1">')
+        self.assertContains(resp, '<input type="hidden" name="year" value="2027">')
+        self.assertContains(resp, "Choose a different season")
+        # ...and the page says why that is the season.
+        self.assertContains(resp, "from about January to May 2027")
+        self.assertContains(resp, "played in the spring")
+
+    def test_expected_season_opens_straight_away(self):
+        resp = self._post(1, 2027)
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(self._draft_exists(1, 2027))
+
+    def test_another_season_asks_first_and_creates_nothing(self):
+        resp = self._post(4, 2027)
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(Season.objects.filter(season_type=4, year=2027).exists())
+        self.assertEqual(resp.context["confirm"]["name"], "Winter 2027")
+        self.assertContains(resp, "Open signups for Winter 2027?")
+        self.assertContains(resp, "most of its games will be played in the spring")
+        self.assertContains(resp, "That makes it Spring 2027, not Winter 2027.")
+        self.assertContains(resp, "Open signups for Spring 2027 instead")
+        self.assertContains(resp, "Yes, open Winter 2027")
+
+    def test_another_season_opens_once_confirmed(self):
+        resp = self._post(4, 2027, confirm="1")
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(self._draft_exists(4, 2027))
+
+    def test_any_season_can_be_the_expected_one(self):
+        """Nothing is special about Spring and Fall: it follows the schedule."""
+        import datetime as _dt
+
+        with patch("leagues.admin._today", return_value=_dt.date(2027, 6, 1)):
+            resp = self.client.get(self.url)
+            self.assertEqual(resp.context["suggested_name"], "Summer 2027")
+            self.assertEqual(self._post(2, 2027).status_code, 302)
+        self.assertTrue(self._draft_exists(2, 2027))
+
+    def test_reopening_an_existing_draft_never_asks(self):
+        DraftSession.objects.create(
+            season=Season.objects.create(season_type=4, year=2027),
+            signups_open=False,
+        )
+        resp = self._post(4, 2027)
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(DraftSession.objects.get(season__season_type=4).signups_open)
+
+    def test_page_points_at_a_draft_that_is_already_set_up(self):
+        # The base fixture's Fall 2026 draft is still in Setup.
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.context["unfinished"]["name"], "Fall 2026")
+        self.assertContains(resp, "The Fall 2026 draft is already set up")
+        self.assertContains(resp, "Its signups are open.")
+        self.assertContains(
+            resp, reverse("admin:leagues_draftsession_change", args=[self.session.pk])
+        )
+
+    def test_no_such_notice_once_the_last_draft_is_finalized(self):
+        from django.utils import timezone as _tz
+
+        DraftSession.objects.filter(pk=self.session.pk).update(
+            finalized_at=_tz.now(), state=DraftSession.STATE_COMPLETE
+        )
+        resp = self.client.get(self.url)
+        self.assertIsNone(resp.context["unfinished"])
+        self.assertNotContains(resp, "is already set up")
+        self.assertContains(resp, "signup-season-main")

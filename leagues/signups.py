@@ -4,7 +4,9 @@ form, the admin pages and the admin home page.
 """
 
 import logging
+import statistics
 import time
+from datetime import timedelta
 
 from django.conf import settings
 from django.core import signing
@@ -12,7 +14,9 @@ from django.core.cache import cache
 from django.core.mail import send_mail
 from django.urls import reverse
 
-from leagues.models import DraftSession, Player, Roster, SeasonSignup
+from django.db.models import Count, Max, Min
+
+from leagues.models import DraftSession, Player, Roster, Season, SeasonSignup, Week
 
 logger = logging.getLogger(__name__)
 
@@ -344,3 +348,120 @@ def notify_new_signup(signup, admin_url):
         logger.exception("Could not email the draft signup notification")
         return False
     return bool(sent)
+
+
+# ---------------------------------------------------------------------------
+# Which season the next draft is for
+# ---------------------------------------------------------------------------
+#
+# A Wednesday season is named for the time of year most of its games are
+# played in, not for the day signups open. Signups open during the playoffs
+# of the season before, and weather, snow and holidays stretch every season
+# well past its number of weeks: one that opens for signups in December
+# usually starts in late January and is mostly played in the spring.
+
+# Used until the schedule has enough history to measure them.
+DEFAULT_GAP_DAYS = 14  # last game of one season to first game of the next
+DEFAULT_SEASON_DAYS = 119  # first game to last game, delays included
+_SEASONS_MEASURED = 8
+_MIN_WEEKS_FOR_A_FULL_SEASON = 6
+
+SPRING, SUMMER, FALL, WINTER = 1, 2, 3, 4
+
+
+def calendar_season(day):
+    """(season_type, year) for a date: Mar-May Spring, Jun-Aug Summer,
+    Sep-Nov Fall, Dec-Feb Winter.
+
+    A winter is named for the year it starts in, the way the league has
+    always named them: January 2027 is in "Winter 2026".
+    """
+    if day.month in (3, 4, 5):
+        return SPRING, day.year
+    if day.month in (6, 7, 8):
+        return SUMMER, day.year
+    if day.month in (9, 10, 11):
+        return FALL, day.year
+    return WINTER, day.year if day.month == 12 else day.year - 1
+
+
+def _wednesday_season_spans():
+    """(first game date, last game date) of each Wednesday season that has
+    games on the schedule, oldest first."""
+    rows = (
+        Week.objects.filter(
+            division__division=WEDNESDAY_DRAFT_DIVISION,
+            season__isnull=False,
+            date__isnull=False,
+        )
+        .values("season_id")
+        .annotate(first=Min("date"), last=Max("date"), weeks=Count("id"))
+        .order_by("first")
+    )
+    return [(row["first"], row["last"], row["weeks"]) for row in rows]
+
+
+def expected_next_draft_season(today):
+    """The season the next Wednesday draft is most likely for.
+
+    Estimates when the next season will run: it starts a typical break after
+    the last game now on the Wednesday schedule (or after today, if that has
+    passed) and lasts as long as recent seasons really have, delays included.
+    The season is named for the middle of that stretch.
+
+    Returns a dict: season_type, year, starts, ends (dates).
+    """
+    spans = _wednesday_season_spans()
+    recent = spans[-_SEASONS_MEASURED:]
+    lengths = [
+        (last - first).days
+        for first, last, weeks in recent
+        if weeks >= _MIN_WEEKS_FOR_A_FULL_SEASON
+    ]
+    gaps = [
+        (later[0] - earlier[1]).days
+        for earlier, later in zip(recent, recent[1:])
+        if later[0] > earlier[1]
+    ]
+    season_days = (
+        int(statistics.median(lengths)) if len(lengths) >= 2 else DEFAULT_SEASON_DAYS
+    )
+    gap_days = int(statistics.median(gaps)) if len(gaps) >= 2 else DEFAULT_GAP_DAYS
+
+    last_game = spans[-1][1] if spans else today
+    starts = max(today, last_game) + timedelta(days=gap_days)
+
+    drafted = set(
+        DraftSession.objects.filter(finalized_at__isnull=False).values_list(
+            "season__season_type", "season__year"
+        )
+    )
+    for _ in range(4):
+        ends = starts + timedelta(days=season_days)
+        season_type, year = calendar_season(starts + timedelta(days=season_days // 2))
+        if (season_type, year) not in drafted:
+            break
+        # That season's draft is done and its games just aren't on the
+        # schedule yet, so the next draft is for the season after it.
+        starts = ends + timedelta(days=gap_days)
+    return {"season_type": season_type, "year": year, "starts": starts, "ends": ends}
+
+
+def season_name(season_type, year):
+    return f"{dict(Season.SEASON_TYPE).get(season_type, '')} {year}".strip()
+
+
+def expected_season_reason(expected):
+    """One sentence saying why that is the expected season."""
+    starts, ends = expected["starts"], expected["ends"]
+    months = (
+        f"{starts:%B} to {ends:%B %Y}"
+        if starts.year == ends.year
+        else f"{starts:%B %Y} to {ends:%B %Y}"
+    )
+    time_of_year = dict(Season.SEASON_TYPE)[expected["season_type"]].lower()
+    return (
+        f"Going by the Wednesday schedule, the next season should run from "
+        f"about {months}, so most of its games will be played in the "
+        f"{time_of_year}."
+    )

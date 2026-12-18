@@ -32,6 +32,63 @@
     margin-bottom: 6px;
   }
   .signup-season-field + .signup-season-field { margin-top: 18px; }
+  .signup-season-form {
+    background: #1f2937;
+    border: 1px solid #374151;
+    border-radius: 6px;
+    padding: 22px 24px;
+    max-width: 520px;
+    box-sizing: border-box;
+  }
+  .signup-season-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 18px;
+  }
+  .signup-season-actions form { margin: 0; }
+  .signup-season-actions button,
+  .signup-season-actions a.button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    height: auto;
+    margin: 0;
+    padding: 10px 20px;
+    font-size: 14px;
+    box-sizing: border-box;
+    cursor: pointer;
+  }
+  .signup-season-actions .signup-season-main { font-size: 16px; font-weight: 700; padding: 12px 26px; }
+  .signup-season-actions .signup-season-quiet { background: #4b5563; color: #fff; border: none; border-radius: 4px; }
+  .signup-season-actions .signup-season-quiet:hover,
+  .signup-season-actions .signup-season-quiet:focus { background: #374151; }
+  details.signup-season-other { margin-top: 22px; max-width: 520px; }
+  details.signup-season-other > summary {
+    cursor: pointer;
+    color: #9ca3af;
+    font-size: 14px;
+    padding: 12px 0;
+    min-height: 20px;
+  }
+  details.signup-season-other > summary:hover,
+  details.signup-season-other > summary:focus { color: #e5e7eb; }
+  .signup-season-warning {
+    background: #2b2416;
+    border: 1px solid #6b5a2a;
+    border-left: 4px solid #e65c00;
+    border-radius: 6px;
+    padding: 18px 22px;
+    max-width: 620px;
+    color: #e8d9a8;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .signup-season-warning h2 { margin: 0 0 10px; padding: 0; font-size: 18px; background: none; color: #fff; }
+  .signup-season-warning ul { margin: 0 0 10px 18px; padding: 0; }
+  .signup-season-warning li { list-style: disc; font-size: 14px; color: #e8d9a8; }
+  .signup-season-warning p { margin: 0; }
 </style>
 {% endblock %}
 
@@ -51,65 +108,117 @@
   </p>
   {% endif %}
 
+  {% if unfinished and not confirm %}
+  <div class="signup-season-warning" style="margin-bottom:22px;">
+    <h2>The {{ unfinished.name }} draft is already set up</h2>
+    <p>
+      {% if unfinished.signups_open %}Its signups are open.{% else %}Its signups are closed.{% endif %}
+      To get its signup link, see who has signed up, or fix its season, go
+      to that draft. Only open another season if you mean to run two at once.
+    </p>
+    <div class="signup-season-actions">
+      <a href="{{ unfinished.url }}" class="button default">Go to the {{ unfinished.name }} draft</a>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if confirm %}
+  <div class="signup-season-warning" role="alert">
+    <h2>Open signups for {{ confirm.name }}?</h2>
+    <ul>
+      {% for reason in confirm.reasons %}<li>{{ reason }}</li>{% endfor %}
+    </ul>
+    <p>
+      Nothing has been created yet. The season name appears on the signup
+      form, the home page banner and the draft board.
+    </p>
+    <div class="signup-season-actions">
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="season_type" value="{{ suggested_type }}">
+        <input type="hidden" name="year" value="{{ suggested_year }}">
+        <button type="submit" class="default">Open signups for {{ suggested_name }} instead</button>
+      </form>
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="season_type" value="{{ confirm.season_type }}">
+        <input type="hidden" name="year" value="{{ confirm.year }}">
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit" class="signup-season-quiet">Yes, open {{ confirm.name }}</button>
+      </form>
+      <a href="{% url 'admin:leagues_draftsession_start_signups' %}" class="button signup-season-quiet">Cancel</a>
+    </div>
+  </div>
+  {% else %}
+
+  <p style="color:#ccc;font-size:14px;line-height:1.5;margin:0 0 4px;max-width:660px;">
+    {{ suggested_reason }}
+  </p>
+
   <form method="post">
     {% csrf_token %}
-
-    <div class="signup-season-form" style="
-      background:#1f2937;
-      border:1px solid #374151;
-      border-radius:6px;
-      padding:22px 24px;
-      max-width:520px;
-    ">
-      <div class="signup-season-field">
-        <label for="id_season_type">Season</label>
-        <select name="season_type" id="id_season_type">
-          {% for value, label in season_type_choices %}
-            <option value="{{ value }}"
-              {% if suggested_type == value %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div class="signup-season-field">
-        <label for="id_year">Year</label>
-        <select name="year" id="id_year">
-          {% for y in year_choices %}
-            <option value="{{ y }}"
-              {% if suggested_year == y %}selected{% endif %}>{{ y }}</option>
-          {% endfor %}
-        </select>
-      </div>
-    </div>
-
-    <div style="
-      background:#2b2416;
-      border:1px solid #6b5a2a;
-      border-radius:6px;
-      padding:14px 18px;
-      margin-top:18px;
-      max-width:520px;
-      color:#e8d9a8;
-      font-size:13px;
-      line-height:1.5;
-    ">
-      <strong>The current season won't change.</strong>
-      Standings, schedule, and stats pages keep pointing at the season that's
-      playing now, so it's safe to open signups while a season is still in
-      progress. The site moves on to the new season by itself once its games
-      are on the schedule.
-    </div>
-
-    <div style="margin-top:22px;">
-      <button type="submit" class="default" style="padding:10px 20px;">
-        Open Signups
+    <input type="hidden" name="season_type" value="{{ suggested_type }}">
+    <input type="hidden" name="year" value="{{ suggested_year }}">
+    <div class="signup-season-actions">
+      <button type="submit" class="{% if unfinished %}signup-season-quiet{% else %}default signup-season-main{% endif %}">
+        Open signups for {{ suggested_name }}
       </button>
       <a href="{% url 'admin:leagues_draftsession_draft_setup_hub' %}"
-         class="button" style="margin-left:10px;background:#4b5563;">
+         class="button signup-season-quiet">
         Cancel
       </a>
     </div>
   </form>
+
+  <div style="
+    background:#2b2416;
+    border:1px solid #6b5a2a;
+    border-radius:6px;
+    padding:14px 18px;
+    margin-top:18px;
+    max-width:520px;
+    color:#e8d9a8;
+    font-size:14px;
+    line-height:1.5;
+  ">
+    <strong>The current season won't change.</strong>
+    Standings, schedule, and stats pages keep pointing at the season that's
+    playing now, so it's safe to open signups while a season is still in
+    progress. The site moves on to the new season by itself once its games
+    are on the schedule.
+  </div>
+
+  <details class="signup-season-other">
+    <summary>Choose a different season</summary>
+    <form method="post">
+      {% csrf_token %}
+      <div class="signup-season-form">
+        <div class="signup-season-field">
+          <label for="id_season_type">Season</label>
+          <select name="season_type" id="id_season_type">
+            {% for value, label in season_type_choices %}
+              <option value="{{ value }}"
+                {% if suggested_type == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="signup-season-field">
+          <label for="id_year">Year</label>
+          <select name="year" id="id_year">
+            {% for y in year_choices %}
+              <option value="{{ y }}"
+                {% if suggested_year == y %}selected{% endif %}>{{ y }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="signup-season-actions">
+        <button type="submit" class="signup-season-quiet">Open signups for this season</button>
+      </div>
+    </form>
+  </details>
+  {% endif %}
 
 </div>
 {% endblock %}
