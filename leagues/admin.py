@@ -3391,57 +3391,41 @@ def _secondary_position_for_signup(signup):
     return mapping.get(signup.secondary_position)
 
 
-def _advance_season(season_type, year):
-    """Step one place through the Spring→Summer→Fall→Winter cycle."""
-    if season_type >= 4:
-        return 1, year + 1
-    return season_type + 1, year
+def _today():
+    return timezone.localdate()
+
+
+def _expected_draft_season():
+    return signup_tools.expected_next_draft_season(_today())
 
 
 def _next_draft_season():
+    """The (season_type, year) to open signups for: the season most of the
+    next Wednesday season's games will be played in. See
+    leagues.signups.expected_next_draft_season."""
+    expected = _expected_draft_season()
+    return expected["season_type"], expected["year"]
+
+
+def _season_name(season_type, year):
+    return signup_tools.season_name(season_type, year)
+
+
+def _unusual_season_reasons(season_type, year):
+    """Why opening signups for this season deserves a second look: it isn't
+    the season the schedule points to. Empty when it is.
+
+    Opening "Winter 2027" when the next draft was the Spring one happened
+    once, and the draft and its signups had to be moved afterwards.
     """
-    Suggest the (season_type, year) to open signups for.
-
-    Two candidates are considered and the later one wins:
-      * the season following the most recent draft, and
-      * the season following the one we're in right now.
-
-    Without the calendar half, a league that skipped a season would be
-    offered a season that has already passed — e.g. after a Spring draft,
-    signing up in August would suggest Summer rather than Fall.
-
-    Season types sort chronologically within a year (1=Spring … 4=Winter),
-    so (year, season_type) tuples compare directly.
-    """
-    now = timezone.now()
-    # Dec–Feb Winter, Mar–May Spring, Jun–Aug Summer, Sep–Nov Fall
-    calendar_type = {
-        12: 4,
-        1: 4,
-        2: 4,
-        3: 1,
-        4: 1,
-        5: 1,
-        6: 2,
-        7: 2,
-        8: 2,
-        9: 3,
-        10: 3,
-        11: 3,
-    }[now.month]
-    candidate = _advance_season(calendar_type, now.year)
-
-    latest = (
-        DraftSession.objects.select_related("season")
-        .order_by("-season__year", "-season__season_type")
-        .first()
-    )
-    if latest is not None and latest.season.season_type is not None:
-        after_latest = _advance_season(latest.season.season_type, latest.season.year)
-        if (after_latest[1], after_latest[0]) > (candidate[1], candidate[0]):
-            candidate = after_latest
-
-    return candidate
+    expected = _expected_draft_season()
+    if (season_type, year) == (expected["season_type"], expected["year"]):
+        return []
+    return [
+        signup_tools.expected_season_reason(expected),
+        f"That makes it {_season_name(expected['season_type'], expected['year'])}, "
+        f"not {_season_name(season_type, year)}.",
+    ]
 
 
 def _create_draft_teams_for_captains(session, signups):
@@ -3725,6 +3709,31 @@ class DraftSessionAdmin(admin.ModelAdmin):
                 )
                 return redirect(reverse("admin:leagues_draftsession_start_signups"))
 
+            # An unusual pick gets one "are you sure?" before anything is
+            # created. Reopening a draft that already exists never does.
+            already_a_draft = DraftSession.objects.filter(
+                season__season_type=season_type, season__year=year
+            ).exists()
+            reasons = (
+                []
+                if already_a_draft or request.POST.get("confirm") == "1"
+                else _unusual_season_reasons(season_type, year)
+            )
+            if reasons:
+                return TemplateResponse(
+                    request,
+                    "admin/leagues/start_signups.html",
+                    {
+                        **self._start_signups_context(request),
+                        "confirm": {
+                            "season_type": season_type,
+                            "year": year,
+                            "name": _season_name(season_type, year),
+                            "reasons": reasons,
+                        },
+                    },
+                )
+
             season, season_created = Season.objects.get_or_create(
                 season_type=season_type,
                 year=year,
@@ -3776,22 +3785,46 @@ class DraftSessionAdmin(admin.ModelAdmin):
                 reverse("admin:leagues_draftsession_change", args=[session.pk])
             )
 
+        return TemplateResponse(
+            request,
+            "admin/leagues/start_signups.html",
+            self._start_signups_context(request),
+        )
+
+    def _start_signups_context(self, request):
+        suggested_type, suggested_year = _next_draft_season()
         latest = (
             DraftSession.objects.select_related("season")
             .order_by("-season__year", "-season__season_type")
             .first()
         )
         this_year = timezone.now().year
-        context = {
+        return {
             **self.admin_site.each_context(request),
             "title": "Open Signups for the Next Season",
             "season_type_choices": Season.SEASON_TYPE,
             "year_choices": range(this_year - 1, this_year + 3),
             "suggested_type": suggested_type,
             "suggested_year": suggested_year,
+            "suggested_name": _season_name(suggested_type, suggested_year),
+            "suggested_reason": signup_tools.expected_season_reason(
+                _expected_draft_season()
+            ),
             "latest_session": latest,
+            # A draft that hasn't been finalized is almost always the one
+            # the commissioner is looking for, not a reason to open another.
+            "unfinished": (
+                {
+                    "name": signup_tools.season_label(latest.season),
+                    "signups_open": latest.signups_open,
+                    "url": reverse(
+                        "admin:leagues_draftsession_change", args=[latest.pk]
+                    ),
+                }
+                if latest is not None and latest.finalized_at is None
+                else None
+            ),
         }
-        return TemplateResponse(request, "admin/leagues/start_signups.html", context)
 
     def _toggle_signups(self, request, pk, is_open):
         """Open or close a draft's signup form. POST only, so a link, a
