@@ -6200,6 +6200,12 @@ class SignupBannerTests(DraftTestBase):
             'href="{}"'.format(reverse("draft_signup", args=[self.season.pk])), html
         )
 
+    def test_banner_is_not_red(self):
+        """Red is for the games-cancelled banner, which can sit right above."""
+        html = self._banner().lower()
+        for red in ("#8b1a1a", "#c0392b", "#6e1414"):
+            self.assertNotIn(red, html)
+
     def test_no_banner_when_signups_are_closed(self):
         self.session.signups_open = False
         self.session.save(update_fields=["signups_open"])
