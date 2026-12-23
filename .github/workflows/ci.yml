@@ -148,6 +148,11 @@ jobs:
       #   twisted.web HTTP/2 server. Twisted only speaks HTTP/2 when the `h2`
       #   package is installed, which it isn't here, and production serves
       #   through uvicorn anyway.
+      # pillow 13.0.0: no fixed release yet; the fix is on Pillow's main branch
+      # and ships in 13.1.0. Bump pillow and remove this entry when it does.
+      # - CVE-2026-137940: ImageMath integer divide/modulo of INT32_MIN by -1
+      #   crashes the process. The site needs Pillow for photo uploads
+      #   (ImageField) but never calls ImageMath.
       run: |
         SITE=$(python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
         pipx run pip-audit --path "$SITE" --desc on \
@@ -158,4 +163,5 @@ jobs:
           --ignore-vuln CVE-2026-115778 \
           --ignore-vuln CVE-2026-115877 \
           --ignore-vuln CVE-2026-83813 \
-          --ignore-vuln GHSA-vpp8-g58w-m8mp
+          --ignore-vuln GHSA-vpp8-g58w-m8mp \
+          --ignore-vuln CVE-2026-137940
