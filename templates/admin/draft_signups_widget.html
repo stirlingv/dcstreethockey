@@ -12,7 +12,13 @@
   .ds-summary strong { font-weight: 700; }
   .ds-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .ds-actions form { margin: 0; }
+  /* The link buttons name the admin's own a:link / a:visited rules in their
+     selectors: those rules are more specific than a lone class and would
+     otherwise paint the label the admin's link blue, the same blue as the
+     button in the light theme. */
   .ds-btn,
+  a.ds-btn:link,
+  a.ds-btn:visited,
   .ds-actions button.ds-btn {
     display: inline-flex;
     align-items: center;
@@ -28,10 +34,14 @@
     text-decoration: none;
     cursor: pointer;
   }
-  .ds-btn:hover, .ds-btn:focus { background: #205067; color: #fff; }
+  .ds-btn:hover, .ds-btn:focus,
+  a.ds-btn:hover, a.ds-btn:focus { background: #205067; color: #fff; }
   .ds-btn-go,
+  a.ds-btn-go:link,
+  a.ds-btn-go:visited,
   .ds-actions button.ds-btn-go { background: #2f855a; }
   .ds-btn-go:hover, .ds-btn-go:focus,
+  a.ds-btn-go:hover, a.ds-btn-go:focus,
   .ds-actions button.ds-btn-go:hover, .ds-actions button.ds-btn-go:focus { background: #276749; }
   .ds-waiting {
     margin: 12px 12px 0;
