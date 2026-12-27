@@ -44,8 +44,10 @@
   }
   .sm-btn-primary   { background: #417690; color: #fff; }
   .sm-btn-primary:hover { background: #2c5f73; color: #fff; }
-  .sm-btn-secondary { background: #f0f0f0; color: #333; border: 1px solid #ccc; }
-  .sm-btn-secondary:hover { background: #e0e0e0; }
+  /* a.…:link / a.…:visited outrank the admin's own link color, which is a
+     pale blue on this pale button in the dark theme. */
+  .sm-btn-secondary, a.sm-btn-secondary:link, a.sm-btn-secondary:visited { background: #f0f0f0; color: #333; border: 1px solid #ccc; }
+  .sm-btn-secondary:hover, a.sm-btn-secondary:hover { background: #e0e0e0; color: #333; }
   .sm-btn-add       { background: #2e7d32; color: #fff; font-size: 12px; padding: 6px 12px; }
   .sm-btn-add:hover { background: #1b5e20; }
 

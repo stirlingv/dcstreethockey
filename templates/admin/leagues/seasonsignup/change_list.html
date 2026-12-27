@@ -25,7 +25,12 @@
     letter-spacing: 0.03em;
     color: #9ca3af;
   }
-  .signup-summary-total {
+  /* The links name the admin's own a:link / a:visited rules in their
+     selectors: those rules are more specific than a lone class and would
+     otherwise paint the text the admin's link blue on the dark card. */
+  .signup-summary-total,
+  a.signup-summary-total:link,
+  a.signup-summary-total:visited {
     display: block;
     font-size: 30px;
     font-weight: 700;
@@ -33,10 +38,13 @@
     text-decoration: none;
     line-height: 1.2;
   }
-  .signup-summary-total:hover {
+  .signup-summary-total:hover,
+  a.signup-summary-total:hover {
     color: #79aec8;
   }
-  .signup-summary-row {
+  .signup-summary-row,
+  a.signup-summary-row:link,
+  a.signup-summary-row:visited {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -47,7 +55,8 @@
     font-size: 14px;
     border-radius: 4px;
   }
-  .signup-summary-row:hover {
+  .signup-summary-row:hover,
+  a.signup-summary-row:hover {
     background: #111827;
     color: #79aec8;
   }
