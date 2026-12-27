@@ -113,31 +113,36 @@
 </script>
 
 {% if player_seasons %}
+{{ player_seasons|json_script:"player-seasons-data" }}
+{{ player_goals|json_script:"player-goals-data" }}
+{{ player_assists|json_script:"player-assists-data" }}
+{{ trend_line|json_script:"player-trend-line-data" }}
 <script>
     document.addEventListener('DOMContentLoaded', function() {
+        function readJson(id) { return JSON.parse(document.getElementById(id).textContent); }
         var ctx = document.getElementById('playerTrendsChart').getContext('2d');
         var playerTrendsChart = new Chart(ctx, {
             type: 'line',
             data: {
-                labels: {{ player_seasons|safe }},
+                labels: readJson('player-seasons-data'),
                 datasets: [
                     {
                         label: 'Goals',
-                        data: {{ player_goals|safe }},
+                        data: readJson('player-goals-data'),
                         borderColor: 'rgba(75, 192, 192, 1)',
                         backgroundColor: 'rgba(75, 192, 192, 0.2)',
                         fill: false
                     },
                     {
                         label: 'Assists',
-                        data: {{ player_assists|safe }},
+                        data: readJson('player-assists-data'),
                         borderColor: 'rgba(255, 99, 132, 1)',
                         backgroundColor: 'rgba(255, 99, 132, 0.2)',
                         fill: false
                     },
                     {
                         label: 'Point Trend',
-                        data: {{ trend_line|safe }},
+                        data: readJson('player-trend-line-data'),
                         borderColor: 'rgba(255, 206, 86, 1)',
                         backgroundColor: 'rgba(255, 206, 86, 0.2)',
                         fill: false,
@@ -165,17 +170,21 @@
 </script>
 {% endif %}
 {% if goalie_trend %}
+{{ goalie_trend.goalie_seasons|json_script:"goalie-seasons-data" }}
+{{ goalie_trend.goalie_gaas|json_script:"goalie-gaas-data" }}
+{{ goalie_trend.gaa_trend_line|json_script:"goalie-trend-line-data" }}
 <script>
     document.addEventListener('DOMContentLoaded', function() {
+        function readJson(id) { return JSON.parse(document.getElementById(id).textContent); }
         var ctx = document.getElementById('goalieTrendsChart').getContext('2d');
         new Chart(ctx, {
             type: 'line',
             data: {
-                labels: {{ goalie_trend.goalie_seasons|safe }},
+                labels: readJson('goalie-seasons-data'),
                 datasets: [
                     {
                         label: 'GAA',
-                        data: {{ goalie_trend.goalie_gaas|safe }},
+                        data: readJson('goalie-gaas-data'),
                         borderColor: 'rgba(153, 102, 255, 1)',
                         backgroundColor: 'rgba(153, 102, 255, 0.2)',
                         fill: false,
@@ -184,7 +193,7 @@
                     },
                     {
                         label: 'GAA Trend',
-                        data: {{ goalie_trend.gaa_trend_line|safe }},
+                        data: readJson('goalie-trend-line-data'),
                         borderColor: 'rgba(255, 206, 86, 1)',
                         backgroundColor: 'rgba(255, 206, 86, 0.2)',
                         fill: false,

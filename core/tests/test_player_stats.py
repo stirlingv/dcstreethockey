@@ -1029,3 +1029,112 @@ class GoaliePointsPlayerPageTestCase(TestCase):
         goalie_rows = list(response.context["goalie_stats"])
         self.assertEqual(goalie_rows[0]["sum_games_played"], 2)
         self.assertEqual(response.context["career_stats"]["career_assists"], 1)
+
+
+class PlayerChartScriptInjectionTestCase(TestCase):
+    """
+    The player and trends pages write season labels ("2025 Spring (Team)")
+    into their chart scripts. They used to do it with |safe on a Python list,
+    so a team name holding "</script>" ended the script block and ran its own
+    code. Team names can come from a draft captain's signup name, so they go
+    in through json_script now.
+    """
+
+    EVIL_TEAM = "</script><script>alert(1)//"
+
+    def setUp(self):
+        import datetime
+
+        self.season = Season.objects.create(
+            year=2025, season_type=1, is_current_season=True
+        )
+        self.division = Division.objects.create(division=2)
+        self.goalie_team = Team.objects.create(
+            team_name=self.EVIL_TEAM,
+            team_color="Red",
+            division=self.division,
+            season=self.season,
+            is_active=True,
+        )
+        self.wing_team = Team.objects.create(
+            team_name=self.EVIL_TEAM + " B",
+            team_color="Blue",
+            division=self.division,
+            season=self.season,
+            is_active=True,
+        )
+        self.player = Player.objects.create(first_name="Pat", last_name="Pads")
+        Roster.objects.create(
+            player=self.player,
+            team=self.goalie_team,
+            position1=4,
+            is_primary_goalie=True,
+        )
+        Roster.objects.create(player=self.player, team=self.wing_team, position1=2)
+        week = Week.objects.create(
+            division=self.division,
+            season=self.season,
+            date=datetime.date.today() - datetime.timedelta(days=7),
+        )
+        game = MatchUp.objects.create(
+            week=week,
+            time="19:00",
+            hometeam=self.goalie_team,
+            awayteam=self.wing_team,
+        )
+        Stat.objects.create(
+            player=self.player, team=self.goalie_team, matchup=game, goals_against=2
+        )
+        Stat.objects.create(
+            player=self.player, team=self.wing_team, matchup=game, goals=2, assists=1
+        )
+
+    @staticmethod
+    def _json_script(content, element_id):
+        import json
+        import re
+
+        match = re.search(
+            r'<script id="%s" type="application/json">(.*?)</script>'
+            % re.escape(element_id),
+            content,
+            re.S,
+        )
+        assert match, f"no json_script block with id {element_id}"
+        return json.loads(match.group(1))
+
+    def _pages(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        client = Client()
+        return {
+            "player": client.get(reverse("player", args=[self.player.id])),
+            "trends": client.get(
+                reverse("player_trends") + f"?player_id={self.player.id}"
+            ),
+        }
+
+    def test_team_name_never_closes_a_script_block(self):
+        for page, response in self._pages().items():
+            with self.subTest(page=page):
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, "<script>alert(1)")
+
+    def test_chart_labels_still_carry_the_team_name(self):
+        for page, response in self._pages().items():
+            with self.subTest(page=page):
+                content = response.content.decode()
+                goalie_labels = self._json_script(content, "goalie-seasons-data")
+                self.assertTrue(
+                    any(self.EVIL_TEAM in label for label in goalie_labels),
+                    goalie_labels,
+                )
+                self.assertEqual(self._json_script(content, "goalie-gaas-data"), [2.0])
+                player_labels = self._json_script(content, "player-seasons-data")
+                self.assertTrue(
+                    any(self.EVIL_TEAM + " B" in label for label in player_labels),
+                    player_labels,
+                )
+                self.assertEqual(self._json_script(content, "player-goals-data"), [2])
+                self.assertIn("readJson('player-seasons-data')", content)

@@ -1,6 +1,9 @@
 import importlib
 import os
+import re
+from pathlib import Path
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.urls import reverse
@@ -289,3 +292,36 @@ class ProductionStaticStorageTest(SimpleTestCase):
         self.assertNotIn(
             "django.contrib.staticfiles.storage.ManifestStaticFilesStorage", source
         )
+
+
+class NoUnescapedDataInScriptsTest(SimpleTestCase):
+    """
+    Data a template writes into a <script> block must go through json_script
+    (or escapejs inside a quoted string). |safe there leaves "</script>" as is,
+    so a player or team name holding it would end the block and run its own
+    code: in December 2026 a scanner's signups tried exactly that.
+    """
+
+    SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script>", re.S | re.I)
+
+    def _templates(self):
+        root = Path(settings.BASE_DIR).resolve()
+        skip = {"venv", "node_modules", "staticfiles", ".git"}
+        for path in root.rglob("*.html"):
+            if skip.intersection(path.relative_to(root).parts):
+                continue
+            yield root, path
+
+    def test_no_safe_filter_inside_script_blocks(self):
+        offenders = []
+        for root, path in self._templates():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for block in self.SCRIPT_BLOCK.findall(text):
+                if re.search(r"\{\{[^}]*\|\s*safe\b", block):
+                    offenders.append(str(path.relative_to(root)))
+                    break
+        self.assertEqual(offenders, [], "use json_script instead of |safe")
+
+    def test_scan_finds_the_draft_board(self):
+        names = {path.name for _, path in self._templates()}
+        self.assertIn("draft_board.html", names)

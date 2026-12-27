@@ -10,7 +10,7 @@
     (function() {
         var playerData = {
             id: {{ player.pk }},
-            name: "{{ player.first_name }} {{ player.last_name }}"
+            name: "{{ player.first_name|escapejs }} {{ player.last_name|escapejs }}"
         };
 
         // Notify opener that a new goalie was added

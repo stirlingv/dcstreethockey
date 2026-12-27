@@ -300,25 +300,32 @@
 
 </div>{# end content-main #}
 
+{{ teams_by_division|json_script:"sm-teams-by-division" }}
+{{ division_names|json_script:"sm-division-names" }}
 <script>
 (function () {
   /* ------------------------------------------------------------------ */
   /* Data from server                                                     */
   /* ------------------------------------------------------------------ */
-  var smTeamsByDiv    = {{ teams_by_division_json|safe }};
-  var smDivisionNames = {{ division_names_json|safe }};
-  var smSingleDivId   = "{{ division_id }}";
-  var smDefaultDate   = "{{ filter_date }}";
+  var smTeamsByDiv    = JSON.parse(document.getElementById('sm-teams-by-division').textContent);
+  var smDivisionNames = JSON.parse(document.getElementById('sm-division-names').textContent);
+  var smSingleDivId   = "{{ division_id|escapejs }}";
+  var smDefaultDate   = "{{ filter_date|escapejs }}";
   var smRowCount      = 0;
 
   /* ------------------------------------------------------------------ */
   /* Helpers                                                              */
   /* ------------------------------------------------------------------ */
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   function teamOptions(divId) {
     var teams = (divId && smTeamsByDiv[String(divId)]) || [];
     var html = '<option value="">— Select Team —</option>';
     teams.forEach(function (t) {
-      html += '<option value="' + t.id + '">' + t.name + '</option>';
+      html += '<option value="' + escHtml(t.id) + '">' + escHtml(t.name) + '</option>';
     });
     return html;
   }
@@ -348,20 +355,20 @@
     if (!smSingleDivId) {
       var divOpts = '<option value="">— Select Division —</option>';
       Object.keys(smDivisionNames).sort().forEach(function (id) {
-        divOpts += '<option value="' + id + '">' + smDivisionNames[id] + '</option>';
+        divOpts += '<option value="' + escHtml(id) + '">' + escHtml(smDivisionNames[id]) + '</option>';
       });
       cells += '<td><select name="new_' + idx + '_division_id" class="sm-select"'
              + ' data-idx="' + idx + '" id="sm-div-sel-' + idx + '">'
              + divOpts + '</select></td>';
     } else {
       cells += '<td style="display:none">'
-             + '<input type="hidden" name="new_' + idx + '_division_id" value="' + smSingleDivId + '">'
+             + '<input type="hidden" name="new_' + idx + '_division_id" value="' + escHtml(smSingleDivId) + '">'
              + '</td>';
     }
 
     var initialTeamOpts = teamOptions(smSingleDivId);
 
-    cells += '<td><input type="date"  name="new_' + idx + '_date"  value="' + smDefaultDate + '" class="sm-input-date" required></td>';
+    cells += '<td><input type="date"  name="new_' + idx + '_date"  value="' + escHtml(smDefaultDate) + '" class="sm-input-date" required></td>';
     cells += '<td><input type="time"  name="new_' + idx + '_time"  class="sm-input-time" required></td>';
     cells += '<td><select             name="new_' + idx + '_away"  class="sm-select" required>' + initialTeamOpts + '</select></td>';
     cells += '<td><select             name="new_' + idx + '_home"  class="sm-select" required>' + initialTeamOpts + '</select></td>';

@@ -4,7 +4,6 @@ Views for the Wednesday Draft League signup and real-time draft board.
 
 import csv
 import io
-import json
 import random
 
 from django.conf import settings
@@ -833,7 +832,7 @@ def draft_board_spectator(request, session_pk):
     session = get_object_or_404(DraftSession, pk=session_pk)
 
     rounds = list(session.rounds.order_by("round_number"))
-    initial_state = json.dumps(_session_state_payload(session))
+    initial_state = _session_state_payload(session)
 
     champion = _get_session_champion(session)
     context = {
@@ -861,7 +860,7 @@ def draft_board_commissioner(request, session_pk, token):
     session = get_object_or_404(DraftSession, pk=session_pk, commissioner_token=token)
     rounds = list(session.rounds.order_by("round_number"))
 
-    # Build stats cache once; share across state payload and all_players_json
+    # Build stats cache once; share across state payload and all_players
     all_signups = list(
         approved(session.season.signups)
         .select_related("linked_player")
@@ -871,11 +870,9 @@ def draft_board_commissioner(request, session_pk, token):
         [s.linked_player_id for s in all_signups if s.linked_player_id]
     )
 
-    initial_state = json.dumps(_session_state_payload(session, stats_cache=stats_cache))
-    all_players_json = json.dumps(
-        [_signup_payload(s, stats_cache) for s in all_signups]
-    )
-    advisory_json = json.dumps(_draft_advisory(session))
+    initial_state = _session_state_payload(session, stats_cache=stats_cache)
+    all_players = [_signup_payload(s, stats_cache) for s in all_signups]
+    advisory = _draft_advisory(session)
 
     champion = _get_session_champion(session)
     context = {
@@ -885,8 +882,8 @@ def draft_board_commissioner(request, session_pk, token):
         "is_captain": False,
         "is_commissioner": True,
         "commissioner_token": str(token),
-        "all_players_json": all_players_json,
-        "advisory_json": advisory_json,
+        "all_players": all_players,
+        "advisory": advisory,
         "champion": champion,
         "champion_league_team_id": champion["team"].id if champion else None,
         "dev_mode": settings.DEBUG,
@@ -908,7 +905,7 @@ def draft_board_captain(request, session_pk, token):
     session = team.session
 
     rounds = list(session.rounds.order_by("round_number"))
-    initial_state = json.dumps(_session_state_payload(session))
+    initial_state = _session_state_payload(session)
 
     champion = _get_session_champion(session)
     context = {

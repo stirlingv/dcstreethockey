@@ -6,6 +6,12 @@
     var awayTeamId      = (typeof statAwayTeamId     !== 'undefined') ? String(statAwayTeamId) : null;
     var homeTeamName    = (typeof statHomeTeamName   !== 'undefined') ? statHomeTeamName   : 'Home';
     var awayTeamName    = (typeof statAwayTeamName   !== 'undefined') ? statAwayTeamName   : 'Away';
+    // Team names can come from a draft captain's signup name, so escape them
+    // before they go into innerHTML.
+    function escHtml(s) {
+        return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
     // Prior GF/GA per team: totals from every game this season/division
     // EXCEPT tonight's, computed server-side. GA already accounts for all
     // opponents across the team's games, so it is correct in a multi-team
@@ -248,9 +254,9 @@
             var winnerName = homeWon ? homeTeamName : awayTeamName;
             shootoutEl.innerHTML =
                 'Final score with shootout: <strong>' +
-                homeTeamName + ' ' + finalHome + ' – ' +
-                finalAway + ' ' + awayTeamName + '</strong> (' +
-                winnerName + ' wins the shootout)';
+                escHtml(homeTeamName) + ' ' + finalHome + ' – ' +
+                finalAway + ' ' + escHtml(awayTeamName) + '</strong> (' +
+                escHtml(winnerName) + ' wins the shootout)';
             shootoutEl.style.display = 'block';
         } else {
             shootoutEl.style.display = 'none';
@@ -297,7 +303,7 @@
     }
 
     function goalieMsg(teamName, conceded) {
-        return '⚠ No goalie stats recorded for <strong>' + teamName + '</strong>. ' +
+        return '⚠ No goalie stats recorded for <strong>' + escHtml(teamName) + '</strong>. ' +
             'Add a stat row for their goalie with <strong>' + conceded +
             '</strong> goals-against so their GAA / save stats count.';
     }
