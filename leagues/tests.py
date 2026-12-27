@@ -1776,12 +1776,22 @@ class ScheduleManagerViewTest(TestCase):
             Week.objects.filter(division=self.division1, date=new_date).exists()
         )
 
-    def test_get_includes_teams_by_division_json(self):
-        import json
-
+    def test_team_name_cannot_break_out_of_the_page_script(self):
+        # Team names can come from a draft captain's signup name. The team
+        # list used to go into the page's script with |safe, so "</script>"
+        # in a name ended the block and ran whatever followed.
+        self.team1.team_name = "</script><script>alert(1)//"
+        self.team1.save()
         response = self.client.get(self._url(division_id=self.division1.pk))
-        self.assertIn("teams_by_division_json", response.context)
-        teams_map = json.loads(response.context["teams_by_division_json"])
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "<script>alert(1)")
+        self.assertContains(response, 'id="sm-teams-by-division"')
+        self.assertContains(response, "escHtml(t.name)")
+
+    def test_get_includes_teams_by_division(self):
+        response = self.client.get(self._url(division_id=self.division1.pk))
+        self.assertIn("teams_by_division", response.context)
+        teams_map = response.context["teams_by_division"]
         div_teams = teams_map.get(str(self.division1.pk), [])
         team_ids = [t["id"] for t in div_teams]
         self.assertIn(self.team1.pk, team_ids)
@@ -1916,31 +1926,48 @@ class StatAutofillTeamTest(TestCase):
     def _change_url(self):
         return reverse("admin:leagues_matchup_change", args=[self.matchup.pk])
 
-    def test_change_view_includes_player_team_map_json(self):
-        import json
-
+    def test_team_name_cannot_break_out_of_the_page_script(self):
+        self.team1.team_name = "</script><script>alert(1)//"
+        self.team1.save()
         response = self.client.get(self._change_url())
         self.assertEqual(response.status_code, 200)
-        self.assertIn("player_team_map_json", response.context)
-        mapping = json.loads(response.context["player_team_map_json"])
+        self.assertNotContains(response, "<script>alert(1)")
+        self.assertContains(response, 'id="stat-player-team-map"')
+        self.assertContains(response, 'id="stat-prior"')
+
+    def test_add_view_has_no_scoresheet_data(self):
+        response = self.client.get(reverse("admin:leagues_matchup_add"))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'id="stat-player-team-map"')
+
+    def test_game_with_no_week_still_defines_an_empty_map(self):
+        # stat_autofill_team.js expects statPlayerTeamMap on any saved game.
+        self.matchup.week = None
+        self.matchup.save()
+        response = self.client.get(self._change_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["player_team_map"], {})
+        self.assertContains(response, 'id="stat-player-team-map"')
+
+    def test_change_view_includes_player_team_map(self):
+        response = self.client.get(self._change_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("player_team_map", response.context)
+        mapping = response.context["player_team_map"]
         self.assertEqual(mapping[str(self.player1.pk)], str(self.team1.pk))
         self.assertEqual(mapping[str(self.player2.pk)], str(self.team2.pk))
 
     def test_map_excludes_players_not_on_either_roster(self):
-        import json
-
         other_player = Player.objects.create(
             first_name="Other", last_name="Guy", is_active=True
         )
         response = self.client.get(self._change_url())
-        mapping = json.loads(response.context["player_team_map_json"])
+        mapping = response.context["player_team_map"]
         self.assertNotIn(str(other_player.pk), mapping)
 
     def test_map_contains_both_teams_players(self):
-        import json
-
         response = self.client.get(self._change_url())
-        mapping = json.loads(response.context["player_team_map_json"])
+        mapping = response.context["player_team_map"]
         self.assertIn(str(self.player1.pk), mapping)
         self.assertIn(str(self.player2.pk), mapping)
 

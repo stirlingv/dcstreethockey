@@ -782,7 +782,7 @@ class MatchUpAdminPriorGFGAContextTest(TestCase):
             reverse("admin:leagues_matchup_change", args=[self.tonight_matchup.pk])
         )
         self.assertEqual(resp.status_code, 200)
-        prior = json.loads(resp.context["stat_prior_json"])
+        prior = resp.context["stat_prior"]
 
         # Team is the "home" side tonight. Prior GF = 4 + 3 = 7.
         self.assertEqual(prior["home_gf"], 7)
@@ -798,7 +798,7 @@ class MatchUpAdminPriorGFGAContextTest(TestCase):
         resp = self.client.get(
             reverse("admin:leagues_matchup_change", args=[self.tonight_matchup.pk])
         )
-        prior = json.loads(resp.context["stat_prior_json"])
+        prior = resp.context["stat_prior"]
         self.assertEqual(prior["home_gf"], 0)
         self.assertEqual(prior["home_ga"], 0)
         self.assertEqual(prior["away_gf"], 0)

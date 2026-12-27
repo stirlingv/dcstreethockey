@@ -69,7 +69,6 @@ from leagues.models import (
 )
 from leagues.goalie_board import confirm_offer, link_offer_player
 from leagues import signups as signup_tools
-import json
 import logging
 from datetime import timedelta, date
 
@@ -964,7 +963,7 @@ class MatchUpAdmin(admin.ModelAdmin):
             player_team_map = {
                 str(r["player_id"]): str(r["team_id"]) for r in roster_entries
             }
-            extra_context["player_team_map_json"] = json.dumps(player_team_map)
+            extra_context["player_team_map"] = player_team_map
 
             home_stat = Team_Stat.objects.filter(
                 team=match.hometeam,
@@ -1073,14 +1072,12 @@ class MatchUpAdmin(admin.ModelAdmin):
 
             home_prior_gf, home_prior_ga = _prior_gf_ga(match.hometeam)
             away_prior_gf, away_prior_ga = _prior_gf_ga(match.awayteam)
-            extra_context["stat_prior_json"] = json.dumps(
-                {
-                    "home_gf": home_prior_gf,
-                    "home_ga": home_prior_ga,
-                    "away_gf": away_prior_gf,
-                    "away_ga": away_prior_ga,
-                }
-            )
+            extra_context["stat_prior"] = {
+                "home_gf": home_prior_gf,
+                "home_ga": home_prior_ga,
+                "away_gf": away_prior_gf,
+                "away_ga": away_prior_ga,
+            }
 
             # Scoresheet grid: both rosters with existing stats prefilled.
             # Rostered players are entered here (the roster IS the form);
@@ -1175,7 +1172,7 @@ class MatchUpAdmin(admin.ModelAdmin):
             )
 
         except MatchUp.DoesNotExist:
-            extra_context["player_team_map_json"] = "{}"
+            extra_context["player_team_map"] = {}
         return super().change_view(
             request, object_id, form_url=form_url, extra_context=extra_context
         )
@@ -1592,10 +1589,8 @@ class MatchUpAdmin(admin.ModelAdmin):
             "matchup_pks_str": matchup_pks_str,
             "has_filters": bool(division_id or filter_date),
             "has_results": bool(matchups_by_date),
-            "teams_by_division_json": json.dumps(dict(teams_by_div)),
-            "division_names_json": json.dumps(
-                {str(d.pk): str(d) for d in all_divisions}
-            ),
+            "teams_by_division": dict(teams_by_div),
+            "division_names": {str(d.pk): str(d) for d in all_divisions},
             "opts": self.model._meta,
         }
         return render(request, "admin/leagues/matchup/schedule_manager.html", context)

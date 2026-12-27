@@ -1703,10 +1703,21 @@
 </div>
 {% endif %}
 
+{# Server data goes in through json_script, which escapes <, > and & so a   #}
+{# player or team name can never close this script block and run its own.  #}
+{{ initial_state|json_script:"draft-initial-state" }}
+{% if is_commissioner %}
+{{ all_players|json_script:"draft-all-players" }}
+{{ advisory|json_script:"draft-advisory" }}
+{% endif %}
+
 <script>
 // ============================================================
 // State
 // ============================================================
+function readJsonScript(id) {
+  return JSON.parse(document.getElementById(id).textContent);
+}
 const SESSION_PK   = {{ session.pk }};
 const IS_CAPTAIN   = {{ is_captain|yesno:"true,false" }};
 const IS_COMMISSIONER = {{ is_commissioner|yesno:"true,false" }};
@@ -1716,8 +1727,8 @@ const CAPTAIN_TOKEN   = "{% if captain_token %}{{ captain_token }}{% endif %}";
 const COMMISSIONER_TOKEN = "{% if commissioner_token %}{{ commissioner_token }}{% endif %}";
 const CHAMPION_LEAGUE_TEAM_ID = {% if champion_league_team_id %}{{ champion_league_team_id }}{% else %}null{% endif %};
 {% if is_commissioner %}
-const ALL_PLAYERS = {{ all_players_json|safe }};
-const ADVISORY = {{ advisory_json|safe }};
+const ALL_PLAYERS = readJsonScript('draft-all-players');
+const ADVISORY = readJsonScript('draft-advisory');
 {% endif %}
 
 // Rounds and their order types, keyed by round_number
@@ -1725,7 +1736,7 @@ const ROUND_TYPES = {
   {% for r in rounds %}"{{ r.round_number }}": "{{ r.order_type }}"{% if not forloop.last %},{% endif %}{% endfor %}
 };
 
-let state = {{ initial_state|safe }};
+let state = readJsonScript('draft-initial-state');
 let pendingPickSignupId = null;
 let poolFilter = 'all';
 let poolSort = 'adp';
@@ -1988,8 +1999,8 @@ function renderChat() {
       html += '<div class="chat-reactions">';
       for (const [emoji, senders] of Object.entries(m.reactions)) {
         const mine = senders.includes(CHAT_MY_NAME);
-        html += `<span class="reaction-pill${mine?' mine':''}" onclick="sendReaction(${m.id},'${emoji}')">` +
-                `${emoji}<span class="r-count">${senders.length}</span></span>`;
+        html += `<span class="reaction-pill${mine?' mine':''}" onclick="sendReaction(${m.id},${jsArg(emoji)})">` +
+                `${escHtmlChat(emoji)}<span class="r-count">${senders.length}</span></span>`;
       }
       html += '</div>';
     }
@@ -2170,7 +2181,7 @@ function renderBoard() {
         if (abbr) html += `<span class="pos-badge">${abbr}</span>`;
         html += `</span>`;
         if (cellEditMode) {
-          html += `<button class="edit-pick-btn" onclick="event.stopPropagation();swapPick(${pick.pick_id},'${escAttr(pick.full_name)}')">&#9998;</button>`;
+          html += `<button class="edit-pick-btn" onclick="event.stopPropagation();swapPick(${pick.pick_id},${jsArg(pick.full_name)})">&#9998;</button>`;
         }
         if (pick.stats) {
           if (pick.stats.is_new) {
@@ -2340,7 +2351,7 @@ function renderPool() {
       ? `ADP <span class="adp-v">${adpNum}</span>`
       : `ADP <span class="adp-v">&ndash;&ndash;</span>`;
 
-    html += `<li class="${classes}" onclick="${pickable ? `requestPick(${p.id}, '${escAttr(p.full_name)}')` : ''}">`;
+    html += `<li class="${classes}" onclick="${pickable ? `requestPick(${p.id}, ${jsArg(p.full_name)})` : ''}">`;
     // Name line: position pill · name · ADP · pick CTA
     html += `<div class="pr-row">` +
       `<span class="pr-pos ${pillCls}">${pillAbbr}</span>` +
@@ -2608,8 +2619,8 @@ function _captainRoundsTableHtml(showPickOrder) {
       : '';
     return `<tr>
       ${pickCell}
-      <td style="padding:3px 8px;">${t.captain_name}</td>
-      <td style="padding:3px 8px;">${t.team_name}</td>
+      <td style="padding:3px 8px;">${escHtml(t.captain_name)}</td>
+      <td style="padding:3px 8px;">${escHtml(t.team_name)}</td>
       <td style="padding:3px 8px;text-align:center;">
         <input type="number" min="1" max="{{ session.num_rounds }}"
           data-team-pk="${t.id}"
@@ -3103,8 +3114,12 @@ function getCsrf() {
 function escHtml(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
-function escAttr(s) {
-  return String(s ?? '').replace(/'/g, "\\'");
+// A string as a JavaScript argument inside a double-quoted HTML attribute,
+// such as onclick="requestPick(4, ${jsArg(name)})". JSON.stringify makes it a
+// safe JS string literal and escHtml keeps quotes, < and & from ending the
+// attribute; the browser decodes the entities before running the code.
+function jsArg(s) {
+  return escHtml(JSON.stringify(String(s ?? '')));
 }
 function posAbbr(pos) {
   return { Center: 'C', Wing: 'W', Defense: 'D' }[pos] || '';

@@ -3059,9 +3059,7 @@ class DraftBoardChampionTests(DraftChampionDataTests):
     def test_spectator_team_name_from_league_team(self):
         """display_name uses the real league team name, not the draft team name."""
         resp = self.client.get(self._spectator_url())
-        import json
-
-        state = json.loads(resp.context["initial_state"])
+        state = resp.context["initial_state"]
         team_names = [t["display_name"] for t in state["teams"]]
         self.assertIn("Alpha Team", team_names)
         self.assertIn("Beta Team", team_names)
@@ -3071,9 +3069,7 @@ class DraftBoardChampionTests(DraftChampionDataTests):
     def test_spectator_record_in_state(self):
         """Regular-season record is included in the state payload per team."""
         resp = self.client.get(self._spectator_url())
-        import json
-
-        state = json.loads(resp.context["initial_state"])
+        state = resp.context["initial_state"]
         champ_team = next(
             t for t in state["teams"] if t["display_name"] == "Alpha Team"
         )
@@ -3121,9 +3117,7 @@ class DraftBoardChampionTests(DraftChampionDataTests):
     def test_league_team_id_in_state_payload(self):
         """Each team in the state payload includes its league_team_id."""
         resp = self.client.get(self._spectator_url())
-        import json
-
-        state = json.loads(resp.context["initial_state"])
+        state = resp.context["initial_state"]
         for t in state["teams"]:
             self.assertIn("league_team_id", t)
 
@@ -3132,9 +3126,7 @@ class DraftBoardChampionTests(DraftChampionDataTests):
         self.dt1.league_team = None
         self.dt1.save()
         resp = self.client.get(self._spectator_url())
-        import json
-
-        state = json.loads(resp.context["initial_state"])
+        state = resp.context["initial_state"]
         t1_data = next(t for t in state["teams"] if t["id"] == self.dt1.pk)
         self.assertEqual(t1_data["display_name"], self.dt1.team_name)
 
@@ -6552,3 +6544,129 @@ class OpenSignupsSeasonGuardTests(DraftTestBase):
         self.assertIsNone(resp.context["unfinished"])
         self.assertNotContains(resp, "is already set up")
         self.assertContains(resp, "signup-season-main")
+
+
+# ---------------------------------------------------------------------------
+# Draft board: player and team names can't run code on the page
+# ---------------------------------------------------------------------------
+
+
+class DraftBoardScriptInjectionTests(DraftTestBase):
+    """
+    Regression for a scanner's signups in December 2026: a name like
+    "</script><script>alert(1)//" fits the 30-character name field. The board
+    used to write its data into a <script> block with json.dumps and |safe,
+    which leaves "</script>" as is, so such a name, once approved, would have
+    closed the block and run its own code for everyone watching the draft.
+    """
+
+    EVIL = "</script><script>alert(1)//"
+
+    def setUp(self):
+        super().setUp()
+        self.evil_player = SeasonSignup.objects.create(
+            season=self.season,
+            first_name=self.EVIL,
+            last_name='"><img src=x onerror=1>',
+            email="evil@test.com",
+            primary_position=SeasonSignup.POSITION_CENTER,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+            captain_interest=SeasonSignup.CAPTAIN_NO,
+            is_approved=True,
+        )
+        # A malicious captain name reaches the board as the team's default
+        # name ("<first name>'s Team") as well as the captain name.
+        self.cap1.first_name = self.EVIL
+        self.cap1.save()
+        self.team1.team_name = f"{self.EVIL}'s Team"
+        self.team1.save()
+        self._activate()
+        self._make_pick(self.team1, self.evil_player, 1, 1)
+
+    def _urls(self):
+        return {
+            "spectator": reverse("draft_board_spectator", args=[self.session.pk]),
+            "captain": reverse(
+                "draft_board_captain",
+                args=[self.session.pk, self.team2.captain_token],
+            ),
+            "commissioner": reverse(
+                "draft_board_commissioner",
+                args=[self.session.pk, self.session.commissioner_token],
+            ),
+        }
+
+    @staticmethod
+    def _json_script(content, element_id):
+        match = re.search(
+            r'<script id="%s" type="application/json">(.*?)</script>'
+            % re.escape(element_id),
+            content,
+            re.S,
+        )
+        assert match, f"no json_script block with id {element_id}"
+        return json.loads(match.group(1))
+
+    def test_name_never_closes_a_script_block(self):
+        for role, url in self._urls().items():
+            with self.subTest(role=role):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertNotContains(resp, "<script>alert(1)")
+                self.assertNotContains(resp, "</script><script>alert")
+
+    @staticmethod
+    def _strings(value):
+        if isinstance(value, dict):
+            for v in value.values():
+                yield from DraftBoardScriptInjectionTests._strings(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from DraftBoardScriptInjectionTests._strings(v)
+        elif isinstance(value, str):
+            yield value
+
+    def test_state_still_reaches_the_board_intact(self):
+        for role, url in self._urls().items():
+            with self.subTest(role=role):
+                content = self.client.get(url).content.decode()
+                state = self._json_script(content, "draft-initial-state")
+                strings = set(self._strings(state))
+                self.assertIn(self.cap1.full_name, strings)
+                self.assertIn(f"{self.EVIL}'s Team", strings)
+                self.assertIn(self.evil_player.full_name, strings)
+                self.assertIn("readJsonScript('draft-initial-state')", content)
+
+    def test_commissioner_player_pool_round_trips_the_name(self):
+        content = self.client.get(self._urls()["commissioner"]).content.decode()
+        players = self._json_script(content, "draft-all-players")
+        names = [p["full_name"] for p in players]
+        self.assertIn(self.evil_player.full_name, names)
+        advisory = self._json_script(content, "draft-advisory")
+        self.assertIsInstance(advisory, dict)
+
+    def test_spectator_and_captain_get_no_player_pool(self):
+        for role in ("spectator", "captain"):
+            with self.subTest(role=role):
+                content = self.client.get(self._urls()[role]).content.decode()
+                self.assertNotIn('id="draft-all-players"', content)
+
+    def test_view_context_holds_data_not_preserialized_json(self):
+        # json_script needs the data itself; a pre-serialised string would be
+        # double-encoded and the board would break.
+        resp = self.client.get(self._urls()["commissioner"])
+        self.assertIsInstance(resp.context["initial_state"], dict)
+        self.assertIsInstance(resp.context["all_players"], list)
+        self.assertIsInstance(resp.context["advisory"], dict)
+
+    def test_board_script_quotes_names_in_onclick_handlers(self):
+        # Pick and swap buttons pass the name through jsArg, which makes a
+        # JSON string literal and HTML-escapes it for the attribute. The old
+        # escAttr only escaped single quotes, so a name with a double quote
+        # or a backslash could end the attribute or the JS string.
+        content = self.client.get(self._urls()["commissioner"]).content.decode()
+        self.assertNotIn("escAttr(", content)
+        self.assertIn("requestPick(${p.id}, ${jsArg(p.full_name)})", content)
+        self.assertIn("swapPick(${pick.pick_id},${jsArg(pick.full_name)})", content)
+        self.assertIn("${escHtml(t.captain_name)}", content)
+        self.assertIn("${escHtml(t.team_name)}", content)

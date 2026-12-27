@@ -1,14 +1,16 @@
 {% extends "admin/change_form.html" %}
 {% block extrahead %}
-{% if player_team_map_json %}
+{% if player_team_map is not None %}
+{{ player_team_map|json_script:"stat-player-team-map" }}
+{% if home_team_id and away_team_id %}{{ stat_prior|json_script:"stat-prior" }}{% endif %}
 <script>
-  var statPlayerTeamMap = {{ player_team_map_json|safe }};
+  var statPlayerTeamMap = JSON.parse(document.getElementById('stat-player-team-map').textContent);
   {% if home_team_id and away_team_id %}
   var statHomeTeamId = {{ home_team_id }};
   var statAwayTeamId = {{ away_team_id }};
   var statHomeTeamName = "{{ home_team_name|escapejs }}";
   var statAwayTeamName = "{{ away_team_name|escapejs }}";
-  var statPrior = {{ stat_prior_json|safe }};
+  var statPrior = JSON.parse(document.getElementById('stat-prior').textContent);
   {% endif %}
 </script>
 {% endif %}
