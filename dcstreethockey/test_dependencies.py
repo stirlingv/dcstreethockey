@@ -30,7 +30,15 @@ from packaging.version import Version
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
 DEV_REQUIREMENTS_FILE = REPO_ROOT / "requirements-dev.txt"
-FIRST_PARTY = {"core", "leagues", "dcstreethockey", "manage", "list_captain_urls"}
+# smoke_crawl is scripts/smoke_crawl.py, which scripts/live_site_check.py imports.
+FIRST_PARTY = {
+    "core",
+    "leagues",
+    "dcstreethockey",
+    "manage",
+    "list_captain_urls",
+    "smoke_crawl",
+}
 SKIP_DIRS = {"venv", ".venv", "node_modules", "staticfiles", "static", "media"}
 
 # Pins nothing imports directly that production still needs. Keep the reason

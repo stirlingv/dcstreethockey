@@ -62,6 +62,8 @@ All tests must pass before committing. The pre-commit hook runs the full suite a
 | Project-level views | `dcstreethockey/tests.py` |
 | Every admin page and public URL (smoke sweep) | `dcstreethockey/test_smoke.py` |
 | `requirements.txt` hygiene and security floors | `dcstreethockey/test_dependencies.py` |
+| Health check page (`dcstreethockey/health.py`) | `dcstreethockey/test_health.py` |
+| Live site check (`scripts/live_site_check.py`) | `dcstreethockey/test_live_site_check.py` |
 
 ### PostgreSQL-specific queries in tests
 
@@ -103,6 +105,24 @@ dropdb dcsh_smoke
 ```
 
 `scripts/smoke_crawl.py` can also crawl any running copy of the site, for example a local server on a copy of production data. Use `--snapshot-dir` to save each page's HTML for a before-and-after diff.
+
+### Health check and live site check
+
+`/healthz` (`dcstreethockey/health.py`) runs one database query and answers 200, or 503
+when the database doesn't answer. It reports the deployed commit from Render's
+`RENDER_GIT_COMMIT`. It answers with or without the trailing slash and is left out of
+the HTTPS redirect (`SECURE_REDIRECT_EXEMPT`), because Render calls it over plain HTTP
+and counts a redirect as healthy. With the service's health check path in Render set to
+it, a deploy that comes up broken never replaces the running version.
+
+`.github/workflows/live-site-check.yml` runs `scripts/live_site_check.py` every 10
+minutes against the live site: the home page, schedule, print scoresheets page, one
+printable scoresheet and a few other key pages, the home page's static files and
+`/healthz`. It sends only GET requests. Keep the home page, schedule and print
+scoresheets in `KEY_PAGES`; the league needs them every game night. Render deploys a
+commit only once every GitHub check on it has passed, so the check never waits for a
+deploy, and a broken page only fails the run once the newest commit on main is live
+(failing earlier would stop Render deploying that commit, which may be the fix).
 
 ### Performance tests
 

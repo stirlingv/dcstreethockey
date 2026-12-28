@@ -1,0 +1,55 @@
+name: Live site check
+
+# Loads the key pages of the live site (home page, schedule, print
+# scoresheets and a printable scoresheet, plus a few others) every 10 minutes,
+# so a deploy that breaks one is caught within minutes of going live, and so
+# is a page that breaks later. It only reads the live site. A failure fails
+# the run, and GitHub emails you about failed runs.
+#
+# It runs on a timer rather than straight after each deploy on purpose: Render
+# deploys a commit only once every GitHub check on that commit has passed, and
+# a run that sat waiting for the deploy would itself be one of those checks,
+# so Render could end up waiting for it. For the same reason a broken page
+# only fails the run once the newest commit on main is live (see
+# scripts/live_site_check.py).
+#
+# Run it by hand from the Actions tab ("Run workflow") to check the site now.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never let two checks overlap; a slow one just delays the next.
+concurrency:
+  group: live-site-check
+  cancel-in-progress: false
+
+jobs:
+  live-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      # Set the LIVE_SITE_URL repository variable to check another address,
+      # such as the custom domain.
+      SITE_URL: ${{ vars.LIVE_SITE_URL || 'https://dcstreethockey.onrender.com' }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.11'
+
+    - name: Check the key live pages
+      # A run started by hand fails on any broken page, even while a newer
+      # commit waits to deploy.
+      run: |
+        python scripts/live_site_check.py --base-url "$SITE_URL" \
+          --newest-commit "$GITHUB_SHA" \
+          ${{ github.event_name == 'workflow_dispatch' && '--strict' || '' }}

@@ -48,6 +48,12 @@ if not DEBUG:
 
 ALLOWED_HOSTS = ["*"]
 
+# Render calls the health check over plain HTTP from inside its network. With
+# SECURE_SSL_REDIRECT on (production) it would get a redirect, which Render
+# counts as healthy even when the database is down, so the page is left out
+# of the HTTPS redirect. It only matters where SECURE_SSL_REDIRECT is on.
+SECURE_REDIRECT_EXEMPT = [r"^healthz/?$"]
+
 # Application definition
 
 INSTALLED_APPS = [

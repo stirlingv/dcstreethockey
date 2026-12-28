@@ -61,8 +61,18 @@ for _ in $(seq 1 60); do
     sleep 0.5
 done
 
-echo "==> Crawling the site"
+echo "==> Checking the health check page the way Render calls it"
+# Render calls it over plain HTTP with no X-Forwarded-Proto header, so it must
+# answer 200 there instead of redirecting to HTTPS like every other page.
+HEALTH="$(curl -s -w '\n%{http_code}' "http://127.0.0.1:$PORT/healthz")"
 status=0
+if [ "$(printf '%s' "$HEALTH" | tail -n 1)" != "200" ] \
+    || ! printf '%s' "$HEALTH" | grep -q '"database": "ok"'; then
+    echo "Health check failed: $HEALTH"
+    status=1
+fi
+
+echo "==> Crawling the site"
 python scripts/smoke_crawl.py --base-url "http://127.0.0.1:$PORT" --behind-proxy \
     || status=$?
 
