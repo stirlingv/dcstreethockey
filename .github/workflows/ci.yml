@@ -51,12 +51,19 @@ jobs:
       run: |
         python manage.py makemigrations --check --dry-run
 
-    - name: Run tests with coverage
+    - name: Run tests
+      # Coverage roughly doubles the run time, so measure it on pull requests
+      # and the weekly run, and skip it on pushes to main, where Render waits
+      # for this job before it deploys.
       run: |
-        coverage run manage.py test
+        if [ "${{ github.event_name }}" = "push" ]; then
+          python manage.py test
+        else
+          coverage run manage.py test
+        fi
 
     - name: Coverage report
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && github.event_name != 'push' }}
       run: |
         coverage report
         coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"

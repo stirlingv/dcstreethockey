@@ -20,7 +20,7 @@ python manage.py test core.tests.test_standings
 python manage.py test --verbosity=2
 ```
 
-CI runs the suite under coverage.py and posts the report on each run's summary page. To see the same report locally (settings live in `pyproject.toml`):
+CI runs the suite under coverage.py on pull requests and the weekly run, and posts the report on the run's summary page (pushes to main skip it, because coverage roughly doubles the run time and Render waits for that run before deploying). To see the same report locally (settings live in `pyproject.toml`):
 
 ```bash
 coverage run manage.py test
