@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main ]
   pull_request:
     branches: [ main ]
   schedule:
@@ -11,19 +11,10 @@ on:
 
 jobs:
   test:
+    # The tests always run on an in-memory SQLite database (see DATABASES in
+    # settings/base.py), so this job starts no Postgres. production-smoke
+    # below runs the site on Postgres 16, the version Render runs.
     runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:13
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: test_db
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
     - uses: actions/checkout@v7
@@ -49,7 +40,6 @@ jobs:
     - name: Set up environment variables
       run: |
         echo "DEBUG=True" >> $GITHUB_ENV
-        echo "DATABASE_URL=postgres://postgres:postgres@localhost/test_db" >> $GITHUB_ENV
         echo "SECRET_KEY=test-secret-key-for-github-actions" >> $GITHUB_ENV
         echo "DJANGO_SETTINGS_MODULE=dcstreethockey.settings.local" >> $GITHUB_ENV
 
@@ -61,15 +51,22 @@ jobs:
       run: |
         python manage.py makemigrations --check --dry-run
 
-    - name: Run tests
+    - name: Run tests with coverage
       run: |
-        python manage.py test
+        coverage run manage.py test
 
-    - name: Run comprehensive test suite
+    - name: Coverage report
+      if: ${{ !cancelled() }}
       run: |
-        python manage.py test core.tests.test_standings core.tests.test_player_stats -v 2
+        coverage report
+        coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
 
     - name: Run pre-commit hooks
+      # The Django hooks repeat the three steps above (check, migrations and
+      # the full test suite), so skip them here. They still run on every
+      # local commit.
+      env:
+        SKIP: django-check,django-test,django-migrations-check
       run: |
         pre-commit run --all-files
 

@@ -325,3 +325,14 @@ class NoUnescapedDataInScriptsTest(SimpleTestCase):
     def test_scan_finds_the_draft_board(self):
         names = {path.name for _, path in self._templates()}
         self.assertIn("draft_board.html", names)
+
+
+class TestsStayOffTheNetworkTest(SimpleTestCase):
+    """The test runner refuses every HTTP request, so a page that fetches
+    the weather can't reach the real service from a test."""
+
+    def test_http_request_fails_like_a_dead_network(self):
+        import requests
+
+        with self.assertRaises(requests.exceptions.ConnectionError):
+            requests.get("https://api.weather.gov/", timeout=5)

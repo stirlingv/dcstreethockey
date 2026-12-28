@@ -1,6 +1,3 @@
-from os.path import abspath, join, dirname
-from shutil import rmtree
-from tempfile import mkdtemp
 import datetime
 
 from django.contrib.auth.models import Group, Permission, User
@@ -10,7 +7,6 @@ from django.core.management import call_command
 from django.urls import reverse
 from django.test import TestCase
 from django.test.client import Client
-from django.test.utils import override_settings
 from django.utils.http import urlencode
 
 from leagues.forms import MatchUpForm
@@ -44,28 +40,6 @@ class TeamColorChoicesTest(TestCase):
         team.full_clean(
             validate_unique=False, exclude=["division", "season", "team_photo"]
         )
-
-
-class ViewTest(TestCase):
-    def setUp(self):
-        self.client = Client()
-        self.media_folder = mkdtemp()
-
-    def tearDown(self):
-        rmtree(self.media_folder)
-
-    # @mock.patch('storages.backends.s3boto.S3BotoStorage', FileSystemStorage)
-    # def test_post_photo(self):
-    #     photo_path = join(abspath(dirname(__file__)), 'fixtures/team.jpg')
-
-    #     with open(photo_path) as photo:
-    #         with override_settings(MEDIA_ROOT=self.media_folder):
-    #             resp = self.client.post(reverse('create'), {
-    #                 'first_name': 'Test',
-    #                 'photo': photo
-    #             })
-    #             redirect = 'Location: http://testserver%s' % reverse('created')
-    #             self.assertTrue(redirect in str(resp))
 
 
 class MatchUpValidationTest(TestCase):
@@ -1972,8 +1946,11 @@ class StatAutofillTeamTest(TestCase):
         self.assertIn(str(self.player2.pk), mapping)
 
 
-class StatsEntryWidgetTest(TestCase):
-    """Tests for the stats_entry_widget templatetag."""
+class StatsEntryWidgetFixture(TestCase):
+    """Data and helpers shared by the stats entry widget tests.
+
+    Holds no tests, so a subclass doesn't run them a second time.
+    """
 
     def setUp(self):
         self.season = Season.objects.create(
@@ -2025,6 +2002,60 @@ class StatsEntryWidgetTest(TestCase):
         from leagues.templatetags.admin_quick_cancel import stats_entry_widget
 
         return stats_entry_widget()
+
+    def _add_stat(self, matchup, team, goals=1):
+        from leagues.models import Stat
+
+        return Stat.objects.create(
+            player=self.player, team=team, matchup=matchup, goals=goals
+        )
+
+    def _add_team_stat(self, team, win=0, loss=0, otw=0, otl=0, tie=0):
+        from leagues.models import Team_Stat
+
+        return Team_Stat.objects.create(
+            team=team,
+            division=self.division,
+            season=self.season,
+            win=win,
+            loss=loss,
+            otw=otw,
+            otl=otl,
+            tie=tie,
+        )
+
+    def _game_from_ctx(self, ctx, matchup):
+        all_games = [
+            g
+            for info in ctx["grouped_games"].values()
+            for d in info["divisions"]
+            for g in d["games"]
+        ]
+        return next(g for g in all_games if g.pk == matchup.pk)
+
+    def _add_goalie_stat(self, matchup, team, goals_against):
+        from leagues.models import Stat
+
+        return Stat.objects.create(
+            player=self.player,
+            team=team,
+            matchup=matchup,
+            goals=0,
+            goals_against=goals_against,
+        )
+
+    def _postseason_matchup(self, week):
+        return MatchUp.objects.create(
+            week=week,
+            time=datetime.time(20, 0),
+            awayteam=self.team1,
+            hometeam=self.team2,
+            is_postseason=True,
+        )
+
+
+class StatsEntryWidgetTest(StatsEntryWidgetFixture):
+    """Tests for the stats_entry_widget templatetag."""
 
     def test_recent_game_with_no_stats_appears_with_zero_count(self):
         week = self._week(delta=1)
@@ -2169,36 +2200,6 @@ class StatsEntryWidgetTest(TestCase):
     # Outcome-status tests
     # ------------------------------------------------------------------
 
-    def _add_stat(self, matchup, team, goals=1):
-        from leagues.models import Stat
-
-        return Stat.objects.create(
-            player=self.player, team=team, matchup=matchup, goals=goals
-        )
-
-    def _add_team_stat(self, team, win=0, loss=0, otw=0, otl=0, tie=0):
-        from leagues.models import Team_Stat
-
-        return Team_Stat.objects.create(
-            team=team,
-            division=self.division,
-            season=self.season,
-            win=win,
-            loss=loss,
-            otw=otw,
-            otl=otl,
-            tie=tie,
-        )
-
-    def _game_from_ctx(self, ctx, matchup):
-        all_games = [
-            g
-            for info in ctx["grouped_games"].values()
-            for d in info["divisions"]
-            for g in d["games"]
-        ]
-        return next(g for g in all_games if g.pk == matchup.pk)
-
     def test_no_stats_game_has_outcome_missing_false(self):
         """Games with no Stat rows are not flagged as outcome_missing."""
         week = self._week(delta=1)
@@ -2276,17 +2277,6 @@ class StatsEntryWidgetTest(TestCase):
     # Goalie-stats tests
     # ------------------------------------------------------------------
 
-    def _add_goalie_stat(self, matchup, team, goals_against):
-        from leagues.models import Stat
-
-        return Stat.objects.create(
-            player=self.player,
-            team=team,
-            matchup=matchup,
-            goals=0,
-            goals_against=goals_against,
-        )
-
     def test_goalie_missing_when_opponent_scored_but_no_goals_against(self):
         """A team conceded goals but recorded no goals-against → goalie_missing."""
         week = self._week(delta=1)
@@ -2357,15 +2347,6 @@ class StatsEntryWidgetTest(TestCase):
     # ------------------------------------------------------------------
     # Postseason tests
     # ------------------------------------------------------------------
-
-    def _postseason_matchup(self, week):
-        return MatchUp.objects.create(
-            week=week,
-            time=datetime.time(20, 0),
-            awayteam=self.team1,
-            hometeam=self.team2,
-            is_postseason=True,
-        )
 
     def test_playoff_game_never_flagged_outcome_missing(self):
         """A playoff game has no standings outcome, so it's never outcome_missing."""
@@ -3040,7 +3021,7 @@ class MatchUpTeamsMatchWeekValidationTest(TestCase):
         self.assertIsNotNone(game._teams_vs_week_problem(force=True))
 
 
-class RecordsBehindScoresTest(StatsEntryWidgetTest):
+class RecordsBehindScoresTest(StatsEntryWidgetFixture):
     """The dashboard names every team in a hand-kept season whose typed-in
     record counts fewer games than have scores, however old the games are.
 
