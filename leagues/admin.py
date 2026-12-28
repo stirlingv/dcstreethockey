@@ -2289,12 +2289,14 @@ class WeekAdmin(admin.ModelAdmin):
         matchup.is_cancelled = not matchup.is_cancelled
         matchup.save()
         # Keep Week.is_cancelled in sync: True only when every game is cancelled.
+        # Update the flag directly rather than through Week.save(), which
+        # copies a change in is_cancelled onto every game on the week: restoring
+        # one game on a fully cancelled night used to restore them all.
         week = matchup.week
         all_cancelled = not MatchUp.objects.filter(
             week=week, is_cancelled=False
         ).exists()
-        week.is_cancelled = all_cancelled
-        week.save()
+        Week.objects.filter(pk=week.pk).update(is_cancelled=all_cancelled)
         cache.delete("cancelled_games_ctx")
         status = "cancelled" if matchup.is_cancelled else "restored"
         messages.success(
@@ -3502,6 +3504,15 @@ class DraftSessionAdmin(admin.ModelAdmin):
                     )
                     created_teams += 1
 
+                    # A team has one primary goalie: the first goalie drafted,
+                    # unless the team already has one from an earlier run.
+                    primary_goalie_id = (
+                        Roster.objects.filter(team=team, is_primary_goalie=True)
+                        .values_list("player_id", flat=True)
+                        .first()
+                    )
+
+                    # Picks come in draft order (DraftPick.Meta.ordering).
                     for pick in draft_team.draft_picks.all():
                         signup = pick.signup
 
@@ -3529,6 +3540,12 @@ class DraftSessionAdmin(admin.ModelAdmin):
                         pos1 = _position_for_signup(signup)
                         pos2 = _secondary_position_for_signup(signup)
                         is_captain = signup.pk == captain_signup.pk
+                        is_primary_goalie = pos1 == 4 and primary_goalie_id in (
+                            None,
+                            player.pk,
+                        )
+                        if is_primary_goalie:
+                            primary_goalie_id = player.pk
 
                         roster_entry, r_created = Roster.objects.update_or_create(
                             player=player,
@@ -3538,7 +3555,7 @@ class DraftSessionAdmin(admin.ModelAdmin):
                                 "position2": pos2,
                                 "is_captain": is_captain,
                                 "is_substitute": False,
-                                "is_primary_goalie": pos1 == 4,
+                                "is_primary_goalie": is_primary_goalie,
                             },
                         )
                         if not r_created:

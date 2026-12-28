@@ -1330,7 +1330,19 @@ def make_pick(request, session_pk):
                 signup__primary_position=SeasonSignup.POSITION_GOALIE,
             ).exists()
         )
-        if team_already_has_goalie:
+        # Captains can't give their team a second goalie. The commissioner
+        # can, after confirming on the board, because they may need to set a
+        # team up any way the league decides.
+        override = is_commissioner and request.POST.get("allow_second_goalie") == "1"
+        if team_already_has_goalie and not override:
+            if is_commissioner:
+                return JsonResponse(
+                    {
+                        "error": f"{picking_team.team_name} already has a goalie.",
+                        "code": "team_has_goalie",
+                    },
+                    status=400,
+                )
             return JsonResponse(
                 {"error": f"{picking_team.team_name} already has a goalie."},
                 status=400,
@@ -1667,6 +1679,9 @@ def finalize_draft(request, session_pk, token):
 
             # Always wipe and rebuild rosters so edits are reflected
             Roster.objects.filter(team=league_team).delete()
+            # A team has one primary goalie. If the commissioner gave a team
+            # a second goalie, the first one drafted stays primary.
+            primary_goalie_set = False
 
             for pick in draft_team.draft_picks.select_related(
                 "signup", "signup__linked_player"
@@ -1699,13 +1714,16 @@ def finalize_draft(request, session_pk, token):
                     else None
                 )
 
+                is_primary_goalie = signup.is_goalie and not primary_goalie_set
+                primary_goalie_set = primary_goalie_set or is_primary_goalie
+
                 Roster.objects.create(
                     player=player,
                     team=league_team,
                     position1=signup.primary_position,
                     position2=pos2,
                     is_captain=(signup.pk == draft_team.captain_id),
-                    is_primary_goalie=signup.is_goalie,
+                    is_primary_goalie=is_primary_goalie,
                 )
                 created_rosters += 1
 
