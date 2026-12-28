@@ -3,12 +3,16 @@ Tests for team photo upload and admin approval workflow.
 """
 
 import io
+import time
+from unittest.mock import patch
 
 from PIL import Image as PilImage
 
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.models import User
 from django.contrib.messages.storage.fallback import FallbackStorage
+from django.core import signing
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TestCase, override_settings
 from django.test.client import Client
@@ -65,7 +69,9 @@ def _fake_image(name="photo.jpg"):
     return SimpleUploadedFile(name, buf.read(), content_type="image/jpeg")
 
 
-@override_settings(MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE)
+@override_settings(
+    MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE, SIGNUP_BOT_CHECKS=False
+)
 class UploadTeamPhotoViewTest(TestCase):
     def setUp(self):
         self.client = Client()
@@ -130,6 +136,73 @@ class UploadTeamPhotoViewTest(TestCase):
         pending = PendingTeamPhoto.objects.filter(team=self.team)
         self.assertEqual(pending.count(), 1)
         self.assertNotEqual(pending.first().pk, first_pk)
+
+
+def _stamp(seconds_ago=30):
+    """The signed "page shown at" stamp the upload page puts in its form."""
+    return signing.dumps(int(time.time()) - seconds_ago, salt="draft-signup-started")
+
+
+@override_settings(
+    MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE, SIGNUP_BOT_CHECKS=True
+)
+class TeamPhotoUploadSpamCheckTest(TestCase):
+    """The team upload page goes through the signup form's spam checks too."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+        self.team = _make_team()
+        self.url = reverse("upload_team_photo", args=[self.team.id])
+
+    def _data(self, **overrides):
+        data = {"photo": _fake_image(), "started": _stamp(), "confirm_entry": ""}
+        data.update(overrides)
+        return data
+
+    def _pending(self):
+        return PendingTeamPhoto.objects.filter(team=self.team).count()
+
+    def test_form_carries_the_stamp_and_the_hidden_field(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, 'name="started"', count=1)
+        self.assertContains(response, 'name="confirm_entry"', count=1)
+
+    def test_a_normal_upload_goes_through(self):
+        response = self.client.post(self.url, self._data())
+        self.assertContains(response, "Photo submitted")
+        self.assertEqual(self._pending(), 1)
+
+    def test_hidden_field_filled_in_saves_nothing_but_looks_successful(self):
+        response = self.client.post(self.url, self._data(confirm_entry="x"))
+        self.assertContains(response, "Photo submitted")
+        self.assertEqual(self._pending(), 0)
+
+    def test_missing_stamp_is_refused(self):
+        response = self.client.post(self.url, self._data(started=""))
+        self.assertContains(response, "Please try again")
+        self.assertEqual(self._pending(), 0)
+
+    def test_answering_instantly_is_refused(self):
+        response = self.client.post(self.url, self._data(started=_stamp(0)))
+        self.assertContains(response, "very quick")
+        self.assertEqual(self._pending(), 0)
+
+    def test_hourly_limit_per_connection(self):
+        with patch("leagues.signups.PHOTO_UPLOADS_PER_HOUR", 1):
+            self.client.post(self.url, self._data())
+            response = self.client.post(self.url, self._data())
+        self.assertContains(response, "Too many photos")
+
+    def test_the_swap_locks_the_team_row(self):
+        with patch(
+            "django.db.models.query.QuerySet.select_for_update",
+            autospec=True,
+            side_effect=lambda qs, *a, **kw: qs,
+        ) as lock:
+            self.client.post(self.url, self._data())
+        self.assertEqual(lock.call_count, 1)
+        self.assertIs(lock.call_args.args[0].model, Team)
 
 
 @override_settings(MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE)

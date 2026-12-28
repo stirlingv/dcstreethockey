@@ -3,12 +3,17 @@ Tests for player photo upload and admin approval workflow.
 """
 
 import io
+import os
+import time
+from unittest.mock import patch
 
 from PIL import Image as PilImage
 
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.models import User
 from django.contrib.messages.storage.fallback import FallbackStorage
+from django.core import signing
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TestCase, override_settings
 from django.test.client import Client
@@ -52,7 +57,9 @@ def _fake_image(name="photo.jpg"):
     return SimpleUploadedFile(name, buf.read(), content_type="image/jpeg")
 
 
-@override_settings(MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE)
+@override_settings(
+    MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE, SIGNUP_BOT_CHECKS=False
+)
 class UploadPlayerPhotoViewTest(TestCase):
     def setUp(self):
         self.client = Client()
@@ -124,6 +131,154 @@ class UploadPlayerPhotoViewTest(TestCase):
         pending = PendingPlayerPhoto.objects.filter(player=self.player)
         self.assertEqual(pending.count(), 1)
         self.assertNotEqual(pending.first().pk, first_pk)
+
+
+def _stamp(seconds_ago=30):
+    """The signed "page shown at" stamp the upload page puts in its form."""
+    return signing.dumps(int(time.time()) - seconds_ago, salt="draft-signup-started")
+
+
+@override_settings(
+    MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE, SIGNUP_BOT_CHECKS=True
+)
+class PlayerPhotoUploadSpamCheckTest(TestCase):
+    """
+    The upload page goes through the signup form's spam checks. On Dec 22,
+    2026 a scanner sent three fake photos for one player at the same moment.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.client = Client()
+        self.player = _make_player()
+        self.url = reverse("upload_player_photo", args=[self.player.id])
+
+    def _data(self, **overrides):
+        data = {
+            "photo": _fake_image(),
+            "submitter_email": "alex@example.com",
+            "started": _stamp(),
+            "confirm_entry": "",
+        }
+        data.update(overrides)
+        return data
+
+    def _pending(self):
+        return PendingPlayerPhoto.objects.filter(player=self.player).count()
+
+    def test_form_carries_the_stamp_and_the_hidden_field(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, 'name="started"', count=1)
+        self.assertContains(response, 'name="confirm_entry"', count=1)
+        self.assertContains(response, 'tabindex="-1"')
+        self.assertContains(response, ".signup-extra")
+
+    def test_a_normal_upload_goes_through(self):
+        response = self.client.post(self.url, self._data())
+        self.assertContains(response, "Photo submitted")
+        self.assertEqual(self._pending(), 1)
+
+    def test_the_stamp_on_the_page_is_accepted_after_a_moment(self):
+        token = self.client.get(self.url).context["started_token"]
+        with patch("leagues.signups.MIN_SECONDS_ON_FORM", 0):
+            response = self.client.post(self.url, self._data(started=token))
+        self.assertContains(response, "Photo submitted")
+        self.assertEqual(self._pending(), 1)
+
+    def test_hidden_field_filled_in_saves_nothing_but_looks_successful(self):
+        response = self.client.post(
+            self.url, self._data(confirm_entry="http://spam.example")
+        )
+        self.assertContains(response, "Photo submitted")
+        self.assertEqual(self._pending(), 0)
+
+    def test_missing_or_forged_stamp_is_refused(self):
+        for stamp in ("", "not-a-real-stamp"):
+            with self.subTest(stamp=stamp):
+                response = self.client.post(self.url, self._data(started=stamp))
+                self.assertContains(response, "Please try again")
+                self.assertContains(response, 'class="form-error"')
+                self.assertNotContains(response, "Photo submitted")
+                self.assertEqual(self._pending(), 0)
+
+    def test_no_stamp_field_at_all_is_refused(self):
+        data = self._data()
+        del data["started"]
+        response = self.client.post(self.url, data)
+        self.assertContains(response, "Please try again")
+        self.assertEqual(self._pending(), 0)
+
+    def test_answering_instantly_is_refused_and_keeps_the_email(self):
+        response = self.client.post(self.url, self._data(started=_stamp(0)))
+        self.assertContains(response, "very quick")
+        self.assertEqual(self._pending(), 0)
+        self.assertContains(response, 'value="alex@example.com"')
+        # A fresh stamp comes back so the second try can go through.
+        self.assertTrue(response.context["started_token"])
+
+    def test_hourly_limit_per_connection(self):
+        with patch("leagues.signups.PHOTO_UPLOADS_PER_HOUR", 2):
+            for _ in range(2):
+                response = self.client.post(self.url, self._data())
+                self.assertContains(response, "Photo submitted")
+            response = self.client.post(self.url, self._data())
+        self.assertContains(response, "Too many photos")
+        self.assertNotContains(response, "Photo submitted")
+        # The two that went through replaced each other.
+        self.assertEqual(self._pending(), 1)
+
+    def test_a_refused_upload_keeps_the_earlier_pending_photo(self):
+        self.client.post(self.url, self._data())
+        first = PendingPlayerPhoto.objects.get(player=self.player)
+        self.client.post(self.url, self._data(started=""))
+        self.assertEqual(
+            list(PendingPlayerPhoto.objects.filter(player=self.player)), [first]
+        )
+
+    def test_turning_the_checks_off_lets_a_bare_post_through(self):
+        with self.settings(SIGNUP_BOT_CHECKS=False):
+            response = self.client.post(self.url, {"photo": _fake_image()})
+        self.assertContains(response, "Photo submitted")
+
+
+@override_settings(
+    MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE, SIGNUP_BOT_CHECKS=False
+)
+class ReplacePendingPlayerPhotoTest(TestCase):
+    """A new upload replaces the earlier pending one, files included."""
+
+    def setUp(self):
+        self.client = Client()
+        self.player = _make_player()
+        self.url = reverse("upload_player_photo", args=[self.player.id])
+
+    def test_old_file_is_deleted_once_the_replacement_is_saved(self):
+        self.client.post(self.url, {"photo": _fake_image("first.jpg")})
+        old_path = PendingPlayerPhoto.objects.get(player=self.player).photo.path
+        self.assertTrue(os.path.exists(old_path))
+
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            self.client.post(self.url, {"photo": _fake_image("second.jpg")})
+        # The file stays until the swap commits, so a failed swap can't
+        # leave a pending row pointing at a deleted file.
+        self.assertTrue(os.path.exists(old_path))
+        for callback in callbacks:
+            callback()
+        self.assertFalse(os.path.exists(old_path))
+
+        new_path = PendingPlayerPhoto.objects.get(player=self.player).photo.path
+        self.assertNotEqual(new_path, old_path)
+        self.assertTrue(os.path.exists(new_path))
+
+    def test_the_swap_locks_the_player_row(self):
+        with patch(
+            "django.db.models.query.QuerySet.select_for_update",
+            autospec=True,
+            side_effect=lambda qs, *a, **kw: qs,
+        ) as lock:
+            self.client.post(self.url, {"photo": _fake_image()})
+        self.assertEqual(lock.call_count, 1)
+        self.assertIs(lock.call_args.args[0].model, Player)
 
 
 @override_settings(MEDIA_ROOT=_TEST_MEDIA, STORAGES=_TEST_STORAGE)

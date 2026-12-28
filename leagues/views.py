@@ -1,6 +1,7 @@
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import HttpResponse, Http404, JsonResponse
 from django.views.decorators.http import require_POST
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from datetime import timedelta
@@ -21,6 +22,7 @@ from .models import (
     PendingTeamPhoto,
 )
 from .forms import PlayerPhotoUploadForm, TeamPhotoUploadForm
+from . import signups as signup_tools
 from .goalie_board import (
     SIDES,
     client_ip,
@@ -668,67 +670,98 @@ def captain_urls_list(request):
     )
 
 
-def upload_player_photo(request, player_id):
-    player = get_object_or_404(Player, id=player_id)
+def _replace_pending_photo(owner, pending_model, owner_field, form):
+    """
+    Store the upload as the owner's one pending photo, replacing any earlier
+    one so old files don't pile up in storage.
+
+    The owner's row is locked for the swap, so two uploads arriving at the
+    same moment take turns instead of each deleting the old row and both
+    adding a new one (a scanner left three pending photos for one player
+    that way). Old files are deleted only once the swap has committed.
+    """
+    with transaction.atomic():
+        type(owner).objects.select_for_update().get(pk=owner.pk)
+        old_rows = list(pending_model.objects.filter(**{owner_field: owner}))
+        old_files = [row.photo for row in old_rows]
+        for row in old_rows:
+            row.delete()
+        pending_model.objects.create(
+            **{owner_field: owner},
+            photo=form.cleaned_data["photo"],
+            submitter_email=form.cleaned_data.get("submitter_email", ""),
+            submitter_note=form.cleaned_data.get("submitter_note", ""),
+        )
+
+        def delete_old_files():
+            for photo in old_files:
+                photo.delete(save=False)
+
+        transaction.on_commit(delete_old_files)
+
+
+def _photo_upload_page(
+    request, owner, owner_field, form_class, pending_model, template
+):
+    """
+    The public "upload a photo" page for a player or a team. It goes through
+    the same spam checks as the signup form (leagues/signups.py): a hidden
+    field bots fill in, a signed stamp of when the page was shown, and an
+    hourly limit per visitor.
+    """
+    context = {owner_field: owner, "submitted": False, "error": None}
+
+    if request.method == "POST" and signup_tools.looks_like_a_bot(request.POST):
+        # The hidden field was filled in. Answer as if it worked and save
+        # nothing, so there is nothing for the bot to adapt to.
+        context["submitted"] = True
+        return render(request, template, context)
 
     if request.method == "POST":
-        form = PlayerPhotoUploadForm(request.POST, request.FILES)
-        if form.is_valid():
-            # Replace any existing pending submission for this player so old
-            # files don't accumulate in storage.
-            for old in player.pending_photos.all():
-                old.photo.delete(save=False)
-                old.delete()
-
-            PendingPlayerPhoto.objects.create(
-                player=player,
-                photo=form.cleaned_data["photo"],
-                submitter_email=form.cleaned_data.get("submitter_email", ""),
-                submitter_note=form.cleaned_data.get("submitter_note", ""),
+        form = form_class(request.POST, request.FILES)
+        error = signup_tools.timing_error(request.POST)
+        if not error and signup_tools.over_limit("photo", request):
+            error = (
+                "Too many photos sent from your connection in the last hour. "
+                "Please try again later."
             )
-            return render(
-                request,
-                "leagues/upload_player_photo.html",
-                {"player": player, "submitted": True},
-            )
+        if not error and form.is_valid():
+            _replace_pending_photo(owner, pending_model, owner_field, form)
+            signup_tools.count_against_limit("photo", request)
+            context["submitted"] = True
+            return render(request, template, context)
+        context["error"] = error
     else:
-        form = PlayerPhotoUploadForm()
+        form = form_class()
 
-    return render(
+    context.update(
+        {
+            "form": form,
+            "started_token": signup_tools.new_started_token(),
+            "honeypot_field": signup_tools.HONEYPOT_FIELD,
+            "started_field": signup_tools.STARTED_FIELD,
+        }
+    )
+    return render(request, template, context)
+
+
+def upload_player_photo(request, player_id):
+    return _photo_upload_page(
         request,
+        get_object_or_404(Player, id=player_id),
+        "player",
+        PlayerPhotoUploadForm,
+        PendingPlayerPhoto,
         "leagues/upload_player_photo.html",
-        {"player": player, "form": form, "submitted": False},
     )
 
 
 def upload_team_photo(request, team_id):
-    team = get_object_or_404(Team, id=team_id)
-
-    if request.method == "POST":
-        form = TeamPhotoUploadForm(request.POST, request.FILES)
-        if form.is_valid():
-            # Replace any existing pending submission for this team so old
-            # files don't accumulate in storage.
-            for old in team.pending_photos.all():
-                old.photo.delete(save=False)
-                old.delete()
-
-            PendingTeamPhoto.objects.create(
-                team=team,
-                photo=form.cleaned_data["photo"],
-                submitter_email=form.cleaned_data.get("submitter_email", ""),
-                submitter_note=form.cleaned_data.get("submitter_note", ""),
-            )
-            return render(
-                request,
-                "leagues/upload_team_photo.html",
-                {"team": team, "submitted": True},
-            )
-    else:
-        form = TeamPhotoUploadForm()
-
-    return render(
+    return _photo_upload_page(
         request,
+        get_object_or_404(Team, id=team_id),
+        "team",
+        TeamPhotoUploadForm,
+        PendingTeamPhoto,
         "leagues/upload_team_photo.html",
-        {"team": team, "form": form, "submitted": False},
     )
