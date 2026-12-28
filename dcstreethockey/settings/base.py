@@ -319,8 +319,9 @@ GOALIE_CZAR_EMAIL = os.environ.get("GOALIE_CZAR_EMAIL", "")
 # shows who is waiting either way.
 DRAFT_SIGNUP_NOTIFY_EMAIL = os.environ.get("DRAFT_SIGNUP_NOTIFY_EMAIL", "")
 
-# The public signup form's spam checks (hidden field, minimum time on the
-# page, per-visitor limits). Tests that aren't about them switch this off.
+# The spam checks on the public signup form and the photo upload pages
+# (hidden field, minimum time on the page, per-visitor limits). Tests that
+# aren't about them switch this off.
 SIGNUP_BOT_CHECKS = True
 
 # Outgoing email is off unless EMAIL_HOST is set, in which case mail goes out

@@ -195,7 +195,8 @@ def is_known_email(email, season):
 
 
 # ---------------------------------------------------------------------------
-# Spam checks on the public form. None of them ask the player to do anything.
+# Spam checks on the public forms (the draft signup form and the player and
+# team photo upload pages). None of them ask the visitor to do anything.
 # ---------------------------------------------------------------------------
 
 # A field people never see (it is moved off screen) but form-filling bots
@@ -214,6 +215,7 @@ MAX_SECONDS_ON_FORM = 24 * 60 * 60
 # rink's wifi shares one address.
 SIGNUPS_PER_HOUR = 20
 LOOKUPS_PER_HOUR = 30
+PHOTO_UPLOADS_PER_HOUR = 10
 _RATE_WINDOW = 60 * 60
 
 _LINK_MARKERS = ("http:", "https:", "://", "www.")
@@ -271,12 +273,20 @@ def _rate_key(kind, request):
     return f"draft_signup_rate:{kind}:{client_ip(request)}"
 
 
+def _hourly_limit(kind):
+    return {
+        "signup": SIGNUPS_PER_HOUR,
+        "lookup": LOOKUPS_PER_HOUR,
+        "photo": PHOTO_UPLOADS_PER_HOUR,
+    }[kind]
+
+
 def over_limit(kind, request):
     """True if this visitor has used up the hour's allowance of `kind`
-    ("signup" or "lookup")."""
+    ("signup", "lookup" or "photo")."""
     if not bot_checks_on():
         return False
-    limit = SIGNUPS_PER_HOUR if kind == "signup" else LOOKUPS_PER_HOUR
+    limit = _hourly_limit(kind)
     return (cache.get(_rate_key(kind, request)) or 0) >= limit
 
 

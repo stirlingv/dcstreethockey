@@ -79,6 +79,23 @@
   .btn-submit:hover {
     background: #6e1414;
   }
+  .form-error {
+    background: #fdecea;
+    border: 1px solid #f5c6cb;
+    border-radius: 4px;
+    color: #a12622;
+    padding: 10px 14px;
+    margin: 0 0 20px;
+    font-size: 0.95rem;
+  }
+  /* The hidden spam-check field (leagues/signup_guard_fields.html). */
+  .signup-extra {
+    position: absolute;
+    left: -9999px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
   .back-link {
     display: inline-block;
     margin-top: 16px;
@@ -136,8 +153,12 @@
       <p style="color:#555; margin:0 0 22px; font-size:0.95rem;">
         Your photo will be reviewed by the admin before it appears on the site.
       </p>
+      {% if error %}
+        <p class="form-error" role="alert">{{ error }}</p>
+      {% endif %}
       <form method="post" enctype="multipart/form-data" novalidate>
         {% csrf_token %}
+        {% include 'leagues/signup_guard_fields.html' %}
 
         <div class="form-group">
           <label for="{{ form.photo.id_for_label }}">{{ form.photo.label }}</label>
