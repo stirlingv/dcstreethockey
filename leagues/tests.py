@@ -1084,6 +1084,90 @@ class WeekAdminQuickCancelViewTest(TestCase):
         self.assertFalse(self.week.is_cancelled)
 
 
+class MatchUpQuickCancelTest(TestCase):
+    """The admin home page's per-game cancel button changes that game only."""
+
+    def setUp(self):
+        self.client = Client()
+        admin = User.objects.create_superuser(
+            username="admin", email="admin@test.com", password="adminpass123"
+        )
+        self.client.force_login(admin)
+        season = Season.objects.create(
+            year=datetime.datetime.now().year, season_type=1, is_current_season=True
+        )
+        division = Division.objects.create(division=1)
+        self.week = Week.objects.create(
+            division=division, season=season, date=datetime.date.today()
+        )
+        teams = [
+            Team.objects.create(
+                team_name=f"Team {i}",
+                team_color="Red",
+                division=division,
+                season=season,
+                is_active=True,
+            )
+            for i in range(4)
+        ]
+        self.early = MatchUp.objects.create(
+            week=self.week,
+            time=datetime.time(18, 0),
+            awayteam=teams[0],
+            hometeam=teams[1],
+        )
+        self.late = MatchUp.objects.create(
+            week=self.week,
+            time=datetime.time(20, 0),
+            awayteam=teams[2],
+            hometeam=teams[3],
+        )
+
+    def _toggle(self, matchup):
+        url = reverse("admin:leagues_matchup_quick_cancel", args=[matchup.pk])
+        return self.client.post(url)
+
+    def _refresh(self):
+        for obj in (self.week, self.early, self.late):
+            obj.refresh_from_db()
+
+    def test_cancelling_the_last_open_game_cancels_the_week(self):
+        self._toggle(self.early)
+        self._refresh()
+        self.assertFalse(self.week.is_cancelled)
+
+        self._toggle(self.late)
+        self._refresh()
+        self.assertTrue(self.week.is_cancelled)
+
+    def test_restoring_one_game_on_a_cancelled_night_restores_only_that_game(self):
+        # Regression: the week went back to "on" through Week.save(), which
+        # copies the flag onto every game, so the other game came back too.
+        self._toggle(self.early)
+        self._toggle(self.late)
+
+        self._toggle(self.early)
+
+        self._refresh()
+        self.assertFalse(self.early.is_cancelled)
+        self.assertTrue(self.late.is_cancelled)
+        self.assertFalse(self.week.is_cancelled)
+
+    def test_restoring_one_game_after_the_whole_week_was_cancelled(self):
+        # The week-wide cancel button cancels every game through Week.save().
+        self.week.is_cancelled = True
+        self.week.save()
+        self._refresh()
+        self.assertTrue(self.late.is_cancelled)
+
+        self._toggle(self.early)
+
+        self._refresh()
+        self.assertFalse(self.early.is_cancelled)
+        self.assertTrue(self.late.is_cancelled)
+        self.assertFalse(self.week.is_cancelled)
+
+
 class QuickCancelTemplateTagTest(TestCase):
     """Tests for the quick_cancel_widget template tag logic."""
 

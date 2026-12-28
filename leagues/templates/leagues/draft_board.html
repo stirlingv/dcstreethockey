@@ -1738,6 +1738,7 @@ const ROUND_TYPES = {
 
 let state = readJsonScript('draft-initial-state');
 let pendingPickSignupId = null;
+let pendingSecondGoalie = false;
 let poolFilter = 'all';
 let poolSort = 'adp';
 // True if positions are already drawn (handles page reload after draw)
@@ -2336,7 +2337,10 @@ function renderPool() {
 
   let html = '';
   for (const p of filtered) {
-    const goalieBlocked = p.is_goalie && activeTeamHasGoalie && (isMyTurn || canPickAsCommissioner);
+    // Captains can't take a second goalie. The commissioner can, after a
+    // second confirmation, so they can set a team up however they need to.
+    const goalieBlocked = p.is_goalie && activeTeamHasGoalie && isMyTurn && !canPickAsCommissioner;
+    const secondGoalie = p.is_goalie && activeTeamHasGoalie && canPickAsCommissioner;
     const pickable = (isMyTurn || canPickAsCommissioner) && !goalieBlocked;
     const classes = [
       'pool-player',
@@ -2351,13 +2355,13 @@ function renderPool() {
       ? `ADP <span class="adp-v">${adpNum}</span>`
       : `ADP <span class="adp-v">&ndash;&ndash;</span>`;
 
-    html += `<li class="${classes}" onclick="${pickable ? `requestPick(${p.id}, ${jsArg(p.full_name)})` : ''}">`;
+    html += `<li class="${classes}" onclick="${pickable ? `requestPick(${p.id}, ${jsArg(p.full_name)}, ${secondGoalie})` : ''}">`;
     // Name line: position pill · name · ADP · pick CTA
     html += `<div class="pr-row">` +
       `<span class="pr-pos ${pillCls}">${pillAbbr}</span>` +
       `<span class="pr-name">${escHtml(p.full_name)}</span>` +
       `<span class="pr-adp">${adpHtml}</span>`;
-    if (pickable) html += `<span class="pr-pick">Pick &rarr;</span>`;
+    if (pickable) html += `<span class="pr-pick">${secondGoalie ? '2nd goalie' : 'Pick'} &rarr;</span>`;
     html += `</div>`;
     // Stats line (optional second line)
     if (p.stats && p.stats.is_new) {
@@ -2430,15 +2434,21 @@ function setSort(s) {
 // ============================================================
 // Pick flow
 // ============================================================
-function requestPick(signupId, name) {
+function requestPick(signupId, name, secondGoalie) {
   if (state.state !== 'active') return;
   pendingPickSignupId = signupId;
-  document.getElementById('pick-modal-text').textContent = `Pick ${name}?`;
+  pendingSecondGoalie = Boolean(secondGoalie);
+  const activeTeam = state.teams.find(t => t.id === state.active_team_pk);
+  const teamName = activeTeam ? (activeTeam.display_name || activeTeam.team_name) : 'This team';
+  document.getElementById('pick-modal-text').textContent = pendingSecondGoalie
+    ? `${teamName} already has a goalie. Pick ${name} as a second goalie?`
+    : `Pick ${name}?`;
   document.getElementById('pick-modal').classList.add('visible');
 }
 
 function cancelPick() {
   pendingPickSignupId = null;
+  pendingSecondGoalie = false;
   document.getElementById('pick-modal').classList.remove('visible');
 }
 
@@ -2449,6 +2459,7 @@ function confirmPick() {
   const body = new URLSearchParams({ signup_pk: pendingPickSignupId });
   if (IS_CAPTAIN) body.append('captain_token', CAPTAIN_TOKEN);
   if (IS_COMMISSIONER) body.append('commissioner_token', COMMISSIONER_TOKEN);
+  if (IS_COMMISSIONER && pendingSecondGoalie) body.append('allow_second_goalie', '1');
 
   fetch(`/draft/${SESSION_PK}/pick/`, {
     method: 'POST',
@@ -2462,6 +2473,7 @@ function confirmPick() {
     });
 
   pendingPickSignupId = null;
+  pendingSecondGoalie = false;
 }
 
 // ============================================================
@@ -2990,17 +3002,24 @@ function swapPick(pickId, currentName) {
   modal.style.display = 'flex';
 }
 
-function confirmSwap() {
+function confirmSwap(allowCaptainMove) {
   const pickId = document.getElementById('swap-pick-id').value;
   const newSignupPk = document.getElementById('swap-select').value;
   if (!newSignupPk) return;
 
   const body = new URLSearchParams({ pick_id: pickId, new_signup_pk: newSignupPk });
+  if (allowCaptainMove) body.append('allow_captain_move', '1');
   fetch(`/draft/${SESSION_PK}/swap/${COMMISSIONER_TOKEN}/`, {
     method: 'POST',
     headers: { 'X-CSRFToken': getCsrf() },
     body,
   }).then(r => r.json()).then(d => {
+    // Moving a captain to another team needs a second yes from the
+    // commissioner; the server sends the question to ask.
+    if (d.code === 'captain_of_other_team' && !allowCaptainMove) {
+      if (window.confirm(d.confirm)) confirmSwap(true);
+      return;
+    }
     if (d.error) { showToast(d.error, true); return; }
     closeSwapModal();
     applyResponseState(d);

@@ -200,8 +200,10 @@ class DraftTestBase(TestCase):
             is_auto_captain=auto,
         )
 
-    def _post_pick(self, signup_pk, *, captain_token=None, commissioner_token=None):
-        data = {"signup_pk": signup_pk}
+    def _post_pick(
+        self, signup_pk, *, captain_token=None, commissioner_token=None, **extra
+    ):
+        data = {"signup_pk": signup_pk, **extra}
         if captain_token:
             data["captain_token"] = str(captain_token)
         if commissioner_token:
@@ -996,6 +998,57 @@ class MakePickViewTests(DraftTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("goalie", json.loads(response.content)["error"])
 
+    def _team1_has_goalie_and_is_up(self):
+        """Team1 drafts goalie1, then the snake comes back to team1."""
+        self._make_pick(self.team1, self.goalie1, 1, 0)
+        self._make_pick(self.team2, self.players[0], 1, 1)
+        self._make_pick(self.team3, self.players[1], 1, 2)
+        self._make_pick(self.team3, self.players[2], 2, 0)
+        self._make_pick(self.team2, self.players[3], 2, 1)
+
+    def test_second_goalie_asks_the_commissioner_to_confirm(self):
+        self._team1_has_goalie_and_is_up()
+        response = self._post_pick(
+            self.goalie2.pk, commissioner_token=self.session.commissioner_token
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.content)["code"], "team_has_goalie")
+
+    def test_commissioner_can_confirm_a_second_goalie(self):
+        self._team1_has_goalie_and_is_up()
+        response = self._post_pick(
+            self.goalie2.pk,
+            commissioner_token=self.session.commissioner_token,
+            allow_second_goalie="1",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            DraftPick.objects.filter(
+                session=self.session, team=self.team1, signup=self.goalie2
+            ).exists()
+        )
+
+    def test_captain_cannot_override_the_goalie_limit(self):
+        self._team1_has_goalie_and_is_up()
+        response = self._post_pick(
+            self.goalie2.pk,
+            captain_token=self.team1.captain_token,
+            allow_second_goalie="1",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn("code", json.loads(response.content))
+        self.assertFalse(DraftPick.objects.filter(signup=self.goalie2).exists())
+
+    def test_a_wrong_commissioner_token_cannot_override_either(self):
+        self._team1_has_goalie_and_is_up()
+        response = self._post_pick(
+            self.goalie2.pk,
+            commissioner_token="not-the-token",
+            allow_second_goalie="1",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(DraftPick.objects.filter(signup=self.goalie2).exists())
+
     def test_last_pick_sets_state_to_complete(self):
         # Fill all but the final slot manually, then submit the last pick
         all_signups = self.players[:6] + [self.cap1, self.cap2, self.cap3]
@@ -1374,10 +1427,10 @@ class SwapPickViewTests(DraftTestBase):
             args=[self.session.pk, self.session.commissioner_token],
         )
 
-    def _swap(self, pick_id, new_signup_pk):
+    def _swap(self, pick_id, new_signup_pk, **extra):
         return self.client.post(
             self._swap_url(),
-            {"pick_id": pick_id, "new_signup_pk": new_signup_pk},
+            {"pick_id": pick_id, "new_signup_pk": new_signup_pk, **extra},
         )
 
     def test_swap_replaces_undrafted_player_into_slot(self):
@@ -1420,6 +1473,61 @@ class SwapPickViewTests(DraftTestBase):
         data = json.loads(response.content)
         self.assertIn("captain of", data["error"])
         self.assertIn("own team", data["error"])
+
+    def test_captain_move_asks_the_commissioner_to_confirm(self):
+        pick = self._make_pick(self.team1, self.players[0], 1, 0)
+        data = json.loads(self._swap(pick.pk, self.cap2.pk).content)
+        self.assertEqual(data["code"], "captain_of_other_team")
+        self.assertIn(self.team1.team_name, data["confirm"])
+        self.assertIn(self.team2.team_name, data["confirm"])
+        pick.refresh_from_db()
+        self.assertEqual(pick.signup, self.players[0])
+
+    def test_commissioner_can_confirm_moving_a_captain(self):
+        pick = self._make_pick(self.team1, self.players[0], 1, 0)
+        response = self._swap(pick.pk, self.cap2.pk, allow_captain_move="1")
+        self.assertEqual(response.status_code, 200)
+        pick.refresh_from_db()
+        self.assertEqual(pick.signup, self.cap2)
+        self.assertEqual(pick.team, self.team1)
+
+    def test_moved_captain_exchanges_slots_with_the_other_pick(self):
+        # cap2 was auto-drafted to team2; trading them for a team1 player
+        # sends that player to team2.
+        pick_a = self._make_pick(self.team1, self.players[0], 1, 0)
+        self._make_pick(self.team2, self.cap2, 1, 1, auto=True)
+        response = self._swap(pick_a.pk, self.cap2.pk, allow_captain_move="1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            DraftPick.objects.get(session=self.session, signup=self.cap2).team,
+            self.team1,
+        )
+        self.assertEqual(
+            DraftPick.objects.get(session=self.session, signup=self.players[0]).team,
+            self.team2,
+        )
+
+    def test_finalize_after_a_captain_move(self):
+        pick = self._make_pick(self.team1, self.players[0], 1, 0)
+        self._swap(pick.pk, self.cap2.pk, allow_captain_move="1")
+        self._make_pick(self.team2, self.players[1], 1, 1)
+
+        resp = self.client.post(
+            reverse(
+                "draft_finalize",
+                args=[self.session.pk, self.session.commissioner_token],
+            )
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        for obj in (self.team1, self.team2, self.cap2):
+            obj.refresh_from_db()
+        moved = Roster.objects.get(player=self.cap2.linked_player)
+        self.assertEqual(moved.team, self.team1.league_team)
+        self.assertFalse(moved.is_captain)
+        self.assertFalse(
+            Roster.objects.filter(team=self.team2.league_team, is_captain=True).exists()
+        )
 
     def test_swap_allows_captain_to_move_within_own_team(self):
         # Swap cap1 into team1's slot — same team, should succeed
@@ -3890,10 +3998,27 @@ class FinalizeDraftWarningsTests(DraftTestBase):
         self.assertIn("warnings", data)
         self.assertIsInstance(data["warnings"], list)
 
+    # ---------------------------------------------------------------------------
+    # Admin: open signups for the next season
+    # ---------------------------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# Admin: open signups for the next season
-# ---------------------------------------------------------------------------
+    def test_two_goalies_on_one_team_finalize_with_one_primary(self):
+        # The commissioner can give a team a second goalie. Finalizing used
+        # to mark both primary, which fails Roster.full_clean() with a 500.
+        self._complete()
+        self._make_pick(self.team1, self.goalie1, 1, 0)
+        self._make_pick(self.team1, self.goalie2, 2, 2)
+
+        resp = self.client.post(self._finalize_url())
+
+        self.assertEqual(resp.status_code, 200)
+        for obj in (self.team1, self.goalie1, self.goalie2):
+            obj.refresh_from_db()
+        rosters = Roster.objects.filter(team=self.team1.league_team)
+        primary = rosters.filter(is_primary_goalie=True)
+        self.assertEqual(primary.count(), 1)
+        self.assertEqual(primary.get().player, self.goalie1.linked_player)
+        self.assertTrue(rosters.filter(player=self.goalie2.linked_player).exists())
 
 
 class StartSignupsAdminTests(DraftTestBase):
@@ -6673,7 +6798,105 @@ class DraftBoardScriptInjectionTests(DraftTestBase):
         # or a backslash could end the attribute or the JS string.
         content = self.client.get(self._urls()["commissioner"]).content.decode()
         self.assertNotIn("escAttr(", content)
-        self.assertIn("requestPick(${p.id}, ${jsArg(p.full_name)})", content)
+        # The third argument is a true/false the script works out itself.
+        self.assertIn(
+            "requestPick(${p.id}, ${jsArg(p.full_name)}, ${secondGoalie})", content
+        )
         self.assertIn("swapPick(${pick.pick_id},${jsArg(pick.full_name)})", content)
         self.assertIn("${escHtml(t.captain_name)}", content)
         self.assertIn("${escHtml(t.team_name)}", content)
+
+
+class CreateRostersFromDraftGoalieTest(TestCase):
+    """The DraftSession admin action "Create Django teams & rosters from
+    completed draft" marks only one primary goalie per team."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+
+        admin = User.objects.create_superuser(
+            username="admin", email="admin@test.com", password="pw"
+        )
+        self.client.force_login(admin)
+        Division.objects.create(division=3)
+        self.season = Season.objects.create(year=2027, season_type=1)
+        self.session = DraftSession.objects.create(
+            season=self.season, state=DraftSession.STATE_COMPLETE, num_teams=1
+        )
+        captain = self._signup("Cap", "Tain", SeasonSignup.POSITION_CENTER)
+        self.team = DraftTeam.objects.create(
+            session=self.session, captain=captain, team_name="Two Goalies"
+        )
+        self._pick(captain, 1)
+        self.first_goalie = self._signup("First", "Goalie")
+        self.second_goalie = self._signup("Second", "Goalie")
+        self._pick(self.first_goalie, 2)
+        self._pick(self.second_goalie, 3)
+
+    def _signup(self, first, last, primary=SeasonSignup.POSITION_GOALIE):
+        return SeasonSignup.objects.create(
+            season=self.season,
+            first_name=first,
+            last_name=last,
+            email=f"{first.lower()}@example.com",
+            primary_position=primary,
+            secondary_position=SeasonSignup.POSITION_ONE_THING,
+            captain_interest=SeasonSignup.CAPTAIN_NO,
+        )
+
+    def _pick(self, signup, round_number):
+        DraftPick.objects.create(
+            session=self.session,
+            team=self.team,
+            signup=signup,
+            round_number=round_number,
+            pick_number=0,
+        )
+
+    def _run(self):
+        return self.client.post(
+            reverse("admin:leagues_draftsession_changelist"),
+            {
+                "action": "create_rosters_from_draft",
+                "_selected_action": [self.session.pk],
+            },
+        )
+
+    def _primary(self, signup):
+        return Roster.objects.get(
+            player__first_name=signup.first_name, player__last_name=signup.last_name
+        ).is_primary_goalie
+
+    def test_two_goalies_on_one_team_get_rosters(self):
+        # Regression: both goalies were marked primary, the second failed
+        # Roster.full_clean(), and the page crashed with nothing created.
+        response = self._run()
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Roster.objects.filter(team__season=self.season).count(), 3)
+        self.assertTrue(self._primary(self.first_goalie))
+        self.assertFalse(self._primary(self.second_goalie))
+
+    def test_running_again_keeps_the_same_primary_goalie(self):
+        self._run()
+        self._run()
+
+        self.assertTrue(self._primary(self.first_goalie))
+        self.assertFalse(self._primary(self.second_goalie))
+        team = Team.objects.get(season=self.season, team_name="Two Goalies")
+        self.assertEqual(
+            Roster.objects.filter(team=team, is_primary_goalie=True).count(), 1
+        )
+
+    def test_keeps_a_primary_goalie_set_on_the_team_before(self):
+        self._run()
+        team = Team.objects.get(season=self.season, team_name="Two Goalies")
+        Roster.objects.filter(team=team).update(is_primary_goalie=False)
+        Roster.objects.filter(team=team, player__first_name="Second").update(
+            is_primary_goalie=True
+        )
+
+        self._run()
+
+        self.assertFalse(self._primary(self.first_goalie))
+        self.assertTrue(self._primary(self.second_goalie))
