@@ -20,3 +20,16 @@ line_length = 88
 known_django = "django"
 sections = ["FUTURE","STDLIB","THIRDPARTY","DJANGO","FIRSTPARTY","LOCALFOLDER"]
 skip_glob = ["*/migrations/*", "venv/*", "env/*"]
+
+[tool.coverage.run]
+source = ["core", "leagues", "dcstreethockey"]
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "*/test*.py",
+    "*/settings/*",
+]
+
+[tool.coverage.report]
+skip_covered = true
+sort = "Cover"

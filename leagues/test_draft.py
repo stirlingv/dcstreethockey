@@ -2817,10 +2817,10 @@ class DraftSessionsListTests(DraftTestBase):
 # ---------------------------------------------------------------------------
 
 
-class DraftChampionDataTests(TestCase):
-    """
-    Tests for _get_champion_data_for_sessions and the champion section
-    rendered on the draft archive page.
+class DraftChampionFixture(TestCase):
+    """A finished draft with a champion, shared by the champion tests.
+
+    Holds no tests, so a subclass doesn't run them a second time.
     """
 
     def _make_player_stat(self, team, matchup, goals):
@@ -2927,6 +2927,13 @@ class DraftChampionDataTests(TestCase):
             goals_against=15,
         )
 
+
+class DraftChampionDataTests(DraftChampionFixture):
+    """
+    Tests for _get_champion_data_for_sessions and the champion section
+    rendered on the draft archive page.
+    """
+
     # --- _get_champion_data_for_sessions unit tests ---
 
     def test_champion_identified(self):
@@ -3016,7 +3023,7 @@ class DraftChampionDataTests(TestCase):
 # ---------------------------------------------------------------------------
 
 
-class DraftBoardChampionTests(DraftChampionDataTests):
+class DraftBoardChampionTests(DraftChampionFixture):
     """
     Tests that the champion column is highlighted on the draft board page
     (spectator, commissioner, captain views) for completed sessions.

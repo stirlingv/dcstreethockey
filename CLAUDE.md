@@ -2,7 +2,7 @@
 
 ## Tech stack
 
-- **Backend**: Django 4.2, Python 3.11+
+- **Backend**: Django 5.2, Python 3.11+
 - **Real-time**: Django Channels 4 (WebSockets)
 - **Database**: PostgreSQL (production), SQLite (tests)
 - **Code style**: Black (88-char line length), enforced via pre-commit
@@ -18,6 +18,14 @@ python manage.py test core.tests.test_standings
 
 # With verbose output
 python manage.py test --verbosity=2
+```
+
+CI runs the suite under coverage.py on pull requests and the weekly run, and posts the report on the run's summary page (pushes to main skip it, because coverage roughly doubles the run time and Render waits for that run before deploying). To see the same report locally (settings live in `pyproject.toml`):
+
+```bash
+coverage run manage.py test
+coverage report            # files below 100%, lowest first
+coverage html              # browsable report in htmlcov/
 ```
 
 All tests must pass before committing. The pre-commit hook runs the full suite automatically.

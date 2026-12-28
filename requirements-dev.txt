@@ -1,7 +1,8 @@
 # Development and CI tools. Production installs only requirements.txt.
 -r requirements.txt
 
-black==26.10.1
+black==23.12.1
+coverage==7.18.1
 django-upgrade==1.17.0
 flake8==7.0.0
 pre-commit==3.6.0

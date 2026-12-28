@@ -136,6 +136,9 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 #     }
 # }
 
+# Tests never reach the internet; see dcstreethockey/test_runner.py.
+TEST_RUNNER = "dcstreethockey.test_runner.NoNetworkTestRunner"
+
 if "test" in sys.argv or "testserver" in sys.argv:
     DATABASES = {
         "default": {
