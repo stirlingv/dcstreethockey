@@ -20,12 +20,16 @@ from core.views import (
     player_view,
     player_trends_view,
 )
+from dcstreethockey.health import healthz
 from leagues.autocomplete import GoalieAutocomplete
 
 urlpatterns = (
     [
         path("", home, name="home"),  # Home page
         path("admin/", admin.site.urls),  # Admin panel
+        # Health check for Render and the post-deploy check. Answers with or
+        # without the trailing slash, because a redirect would count as a pass.
+        re_path(r"^healthz/?$", healthz, name="healthz"),
         path("__debug__/", include(debug_toolbar.urls)),  # Debug toolbar
         # Include core app URLs directly
         path("roster/", scoresheet_select, name="rosters"),

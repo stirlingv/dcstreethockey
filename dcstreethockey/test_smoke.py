@@ -294,6 +294,7 @@ class PublicUrlSmokeTest(TestCase):
         "draft_results_download": {404},
         "draft_dev_autofill": {405},
         "draft_sessions_list": {200},
+        "healthz": {200},
     }
 
     # Patterns without a name: the legacy /leagues/ redirect and, in DEBUG,
