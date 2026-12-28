@@ -1779,12 +1779,26 @@ def swap_pick(request, session_pk, token):
     if pick_a.signup_id == new_signup.pk:
         return JsonResponse({"success": True, "state": _session_state_payload(session)})
 
-    # Captains may only be on their own team
+    # Captains stay on their own team unless the commissioner confirms the
+    # move: only the commissioner reaches this view, and they can set up any
+    # roster the league decides on.
     captain_team = session.teams.filter(captain=new_signup).first()
-    if captain_team and captain_team.pk != pick_a.team_id:
+    if (
+        captain_team
+        and captain_team.pk != pick_a.team_id
+        and request.POST.get("allow_captain_move") != "1"
+    ):
         return JsonResponse(
             {
-                "error": f"{new_signup.full_name} is the captain of {captain_team.team_name} and can only be on their own team."
+                "error": f"{new_signup.full_name} is the captain of {captain_team.team_name} and can only be on their own team.",
+                "code": "captain_of_other_team",
+                "confirm": (
+                    f"{new_signup.full_name} is the captain of "
+                    f"{captain_team.team_name}. Move them to "
+                    f"{pick_a.team.team_name} anyway? {captain_team.team_name} "
+                    "will have no captain on its roster until you choose one "
+                    "in the admin."
+                ),
             },
             status=400,
         )

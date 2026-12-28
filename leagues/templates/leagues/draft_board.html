@@ -3002,17 +3002,24 @@ function swapPick(pickId, currentName) {
   modal.style.display = 'flex';
 }
 
-function confirmSwap() {
+function confirmSwap(allowCaptainMove) {
   const pickId = document.getElementById('swap-pick-id').value;
   const newSignupPk = document.getElementById('swap-select').value;
   if (!newSignupPk) return;
 
   const body = new URLSearchParams({ pick_id: pickId, new_signup_pk: newSignupPk });
+  if (allowCaptainMove) body.append('allow_captain_move', '1');
   fetch(`/draft/${SESSION_PK}/swap/${COMMISSIONER_TOKEN}/`, {
     method: 'POST',
     headers: { 'X-CSRFToken': getCsrf() },
     body,
   }).then(r => r.json()).then(d => {
+    // Moving a captain to another team needs a second yes from the
+    // commissioner; the server sends the question to ask.
+    if (d.code === 'captain_of_other_team' && !allowCaptainMove) {
+      if (window.confirm(d.confirm)) confirmSwap(true);
+      return;
+    }
     if (d.error) { showToast(d.error, true); return; }
     closeSwapModal();
     applyResponseState(d);

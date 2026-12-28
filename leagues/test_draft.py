@@ -1427,10 +1427,10 @@ class SwapPickViewTests(DraftTestBase):
             args=[self.session.pk, self.session.commissioner_token],
         )
 
-    def _swap(self, pick_id, new_signup_pk):
+    def _swap(self, pick_id, new_signup_pk, **extra):
         return self.client.post(
             self._swap_url(),
-            {"pick_id": pick_id, "new_signup_pk": new_signup_pk},
+            {"pick_id": pick_id, "new_signup_pk": new_signup_pk, **extra},
         )
 
     def test_swap_replaces_undrafted_player_into_slot(self):
@@ -1473,6 +1473,61 @@ class SwapPickViewTests(DraftTestBase):
         data = json.loads(response.content)
         self.assertIn("captain of", data["error"])
         self.assertIn("own team", data["error"])
+
+    def test_captain_move_asks_the_commissioner_to_confirm(self):
+        pick = self._make_pick(self.team1, self.players[0], 1, 0)
+        data = json.loads(self._swap(pick.pk, self.cap2.pk).content)
+        self.assertEqual(data["code"], "captain_of_other_team")
+        self.assertIn(self.team1.team_name, data["confirm"])
+        self.assertIn(self.team2.team_name, data["confirm"])
+        pick.refresh_from_db()
+        self.assertEqual(pick.signup, self.players[0])
+
+    def test_commissioner_can_confirm_moving_a_captain(self):
+        pick = self._make_pick(self.team1, self.players[0], 1, 0)
+        response = self._swap(pick.pk, self.cap2.pk, allow_captain_move="1")
+        self.assertEqual(response.status_code, 200)
+        pick.refresh_from_db()
+        self.assertEqual(pick.signup, self.cap2)
+        self.assertEqual(pick.team, self.team1)
+
+    def test_moved_captain_exchanges_slots_with_the_other_pick(self):
+        # cap2 was auto-drafted to team2; trading them for a team1 player
+        # sends that player to team2.
+        pick_a = self._make_pick(self.team1, self.players[0], 1, 0)
+        self._make_pick(self.team2, self.cap2, 1, 1, auto=True)
+        response = self._swap(pick_a.pk, self.cap2.pk, allow_captain_move="1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            DraftPick.objects.get(session=self.session, signup=self.cap2).team,
+            self.team1,
+        )
+        self.assertEqual(
+            DraftPick.objects.get(session=self.session, signup=self.players[0]).team,
+            self.team2,
+        )
+
+    def test_finalize_after_a_captain_move(self):
+        pick = self._make_pick(self.team1, self.players[0], 1, 0)
+        self._swap(pick.pk, self.cap2.pk, allow_captain_move="1")
+        self._make_pick(self.team2, self.players[1], 1, 1)
+
+        resp = self.client.post(
+            reverse(
+                "draft_finalize",
+                args=[self.session.pk, self.session.commissioner_token],
+            )
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        for obj in (self.team1, self.team2, self.cap2):
+            obj.refresh_from_db()
+        moved = Roster.objects.get(player=self.cap2.linked_player)
+        self.assertEqual(moved.team, self.team1.league_team)
+        self.assertFalse(moved.is_captain)
+        self.assertFalse(
+            Roster.objects.filter(team=self.team2.league_team, is_captain=True).exists()
+        )
 
     def test_swap_allows_captain_to_move_within_own_team(self):
         # Swap cap1 into team1's slot — same team, should succeed
