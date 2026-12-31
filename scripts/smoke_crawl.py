@@ -23,6 +23,7 @@ Exit status is 1 when any page fails, so CI can gate on it.
 """
 
 import argparse
+import gzip
 import hashlib
 import http.client
 import os
@@ -93,10 +94,23 @@ class LinkParser(HTMLParser):
 
 
 class Crawler:
-    def __init__(self, base_url, behind_proxy, per_pattern, max_pages, timeout):
+    def __init__(
+        self,
+        base_url,
+        behind_proxy,
+        per_pattern,
+        max_pages,
+        timeout,
+        accept_gzip=False,
+    ):
         parts = urlsplit(base_url)
         self.scheme, self.host = parts.scheme, parts.netloc
         self.behind_proxy = behind_proxy
+        # Ask for gzip-compressed responses, as a browser does, so the live
+        # site check downloads (and Render bills) as few bytes as possible.
+        self.accept_gzip = accept_gzip
+        # Bytes of response bodies as they came over the network.
+        self.bytes_received = 0
         self.per_pattern = per_pattern
         self.max_pages = max_pages
         self.timeout = timeout
@@ -121,12 +135,17 @@ class Crawler:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         if self.behind_proxy:
             headers["X-Forwarded-Proto"] = "https"
+        if self.accept_gzip:
+            headers["Accept-Encoding"] = "gzip"
         headers.update(extra_headers or {})
         start = time.monotonic()
         conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
         data = resp.read()
         elapsed = time.monotonic() - start
+        self.bytes_received += len(data)
+        if (resp.getheader("Content-Encoding") or "").lower() == "gzip":
+            data = gzip.decompress(data)
         for header, value in resp.getheaders():
             if header.lower() == "set-cookie":
                 name, _, rest = value.partition("=")

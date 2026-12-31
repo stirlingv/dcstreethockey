@@ -2,6 +2,7 @@
 .github/workflows/live-site-check.yml runs every 10 minutes."""
 
 import datetime
+import gzip
 import importlib.util
 import io
 import json
@@ -225,6 +226,24 @@ class CheckSiteTest(SimpleTestCase):
         failures = {r[0]: r[2] for r in self.run_check(site) if r[2]}
         self.assertEqual(failures, {"/healthz": "HTTP 503, database down"})
 
+    def test_quick_check_loads_only_the_game_night_pages(self):
+        site = FakeSite()
+        results = self.run_check(site, quick=True)
+        self.assertEqual([r for r in results if r[2]], [])
+        self.assertEqual(
+            [r[0] for r in results],
+            ["/", "/schedule/", "/roster/", "/roster/2027-01-04", "/healthz"],
+        )
+        # No stylesheets, scripts or other pages: they're checked by the full
+        # run every few hours, to keep the check's bandwidth down.
+        self.assertFalse(any(p.startswith("/static/") for p in site.requests))
+        self.assertNotIn("/player_stats/", site.requests)
+
+    def test_quick_check_still_reports_a_broken_game_night_page(self):
+        site = FakeSite({"/schedule/": (502, "Bad gateway")})
+        failures = [r[0] for r in self.run_check(site, quick=True) if r[2]]
+        self.assertEqual(failures, ["/schedule/"])
+
     def test_pages_left_after_the_deadline_count_as_failed(self):
         ticks = iter(range(100))
         results = self.run_check(
@@ -288,8 +307,107 @@ class MainTest(SimpleTestCase):
         self.assertEqual(code, 1)
         self.assertIn("::error title=Schedule is down::", out)
 
+    def test_quick_flag_runs_the_quick_check(self):
+        site = FakeSite()
+        code, out, summary = self.run_main(site, "--quick")
+        self.assertEqual(code, 0)
+        self.assertNotIn("/player_stats/", site.requests)
+        self.assertIn("/schedule/", site.requests)
+        self.assertIn("Downloaded", out)
+        self.assertIn("Downloaded", summary)
+
     def test_site_without_a_health_page_counts_as_not_live(self):
         site = FakeSite({"/healthz": (404, "")})
         code, out, _ = self.run_main(site, "--newest-commit", "abc1234")
         self.assertEqual(code, 0)
         self.assertIn("the live site runs unknown", out)
+
+
+class FakeResponse:
+    def __init__(self, body, headers):
+        self.status = 200
+        self._body = body
+        self._headers = headers
+
+    def read(self):
+        return self._body
+
+    def getheader(self, name, default=None):
+        for key, value in self._headers:
+            if key.lower() == name.lower():
+                return value
+        return default
+
+    def getheaders(self):
+        return self._headers
+
+
+class FakeConnection:
+    sent_headers = []
+
+    def __init__(self, body, headers):
+        self.response = FakeResponse(body, headers)
+
+    def request(self, method, path, body=None, headers=None):
+        FakeConnection.sent_headers.append(headers)
+
+    def getresponse(self):
+        return self.response
+
+    def close(self):
+        pass
+
+
+class CompressionTest(SimpleTestCase):
+    """The live site check asks for gzip so it downloads as little as
+    possible: its bytes count against the Render workspace's bandwidth."""
+
+    def request(self, accept_gzip, body, headers):
+        FakeConnection.sent_headers = []
+        crawler = check.Crawler(
+            "https://site.example",
+            behind_proxy=False,
+            per_pattern=1,
+            max_pages=100,
+            timeout=20,
+            accept_gzip=accept_gzip,
+        )
+        connection = FakeConnection(body, headers)
+        with mock.patch.object(
+            check.Crawler.request.__globals__["http"].client,
+            "HTTPSConnection",
+            lambda host, timeout: connection,
+        ):
+            _, _, data, _ = crawler.request("GET", "/")
+        return crawler, data, FakeConnection.sent_headers[0]
+
+    def test_asks_for_gzip_and_unpacks_it(self):
+        page = b"<html>" + b"schedule " * 1000 + b"</html>"
+        packed = gzip.compress(page)
+        crawler, data, sent = self.request(True, packed, [("Content-Encoding", "gzip")])
+        self.assertEqual(sent["Accept-Encoding"], "gzip")
+        self.assertEqual(data, page)
+        # Counts the bytes that came over the network, not the unpacked page.
+        self.assertEqual(crawler.bytes_received, len(packed))
+
+    def test_uncompressed_answer_is_read_as_is(self):
+        crawler, data, _ = self.request(True, b"<p>plain</p>", [])
+        self.assertEqual(data, b"<p>plain</p>")
+        self.assertEqual(crawler.bytes_received, len(b"<p>plain</p>"))
+
+    def test_smoke_crawl_does_not_ask_for_gzip_by_default(self):
+        _, _, sent = self.request(False, b"<p>plain</p>", [])
+        self.assertNotIn("Accept-Encoding", sent)
+
+    def test_live_site_check_asks_for_gzip(self):
+        built = {}
+        crawler = make_crawler(FakeSite())
+
+        def record(*args, **kwargs):
+            built.update(kwargs)
+            return crawler
+
+        out = io.StringIO()
+        with mock.patch.object(check, "Crawler", record):
+            check.main(["--base-url", "https://site.example"], out=out, sleep=no_sleep)
+        self.assertTrue(built["accept_gzip"])

@@ -294,6 +294,29 @@ class ProductionStaticStorageTest(SimpleTestCase):
         )
 
 
+class ProductionDatabasePoolTest(SimpleTestCase):
+    """
+    Production reuses a small pool of database connections. Under ASGI every
+    request runs in its own thread, so without a pool each request opened a
+    new TLS connection to a database with a tenth of a CPU; on 31 Dec 2026 a
+    burst of them used up its CPU and the site was down for about five
+    minutes.
+    """
+
+    def test_production_pools_database_connections(self):
+        production = importlib.import_module("dcstreethockey.settings.production")
+        database = production.DATABASES["default"]
+        pool = database["OPTIONS"]["pool"]
+        # Django refuses a pool with persistent connections.
+        self.assertEqual(database["CONN_MAX_AGE"], 0)
+        # Replace connections the database dropped before handing them out.
+        self.assertTrue(database["CONN_HEALTH_CHECKS"])
+        # Few enough connections at once for the small database.
+        self.assertLessEqual(pool["max_size"], 10)
+        self.assertGreaterEqual(pool["min_size"], 1)
+        self.assertGreater(pool["timeout"], 0)
+
+
 class NoUnescapedDataInScriptsTest(SimpleTestCase):
     """
     Data a template writes into a <script> block must go through json_script
