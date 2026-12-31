@@ -2,11 +2,17 @@
 """
 Check the key pages of the live site and fail if one is broken.
 
-Run by .github/workflows/live-site-check.yml every 10 minutes and by hand. It
-loads the pages that must always be up: the home page, the schedule, the
-print scoresheets page and one printable scoresheet, plus a few other key
-pages, the stylesheets and scripts the home page uses, the admin login page
-and the health check page (/healthz), which also checks the database. It only
+Run by .github/workflows/live-site-check.yml and by hand. A full check loads
+the pages that must always be up: the home page, the schedule, the print
+scoresheets page and one printable scoresheet, plus a few other key pages, the
+stylesheets and scripts the home page uses, the admin login page and the
+health check page (/healthz), which also checks the database. A quick check
+(``--quick``) loads only the pages the league relies on every game night (the
+home page, the schedule, the print scoresheets page and one printable
+scoresheet) and /healthz. The workflow runs a quick check every 10 minutes and
+a full check every few hours, because every byte the check downloads counts
+against the Render workspace's monthly bandwidth. It asks for gzip-compressed
+responses for the same reason, and reports how much it downloaded. It only
 sends GET requests, so it never changes anything on the live site.
 
 A page fails when it doesn't answer 200, shows an error page, or takes longer
@@ -26,7 +32,7 @@ Standard library only, so it runs without the project's packages.
 Usage:
     python scripts/live_site_check.py \\
         --base-url https://dcstreethockey.onrender.com \\
-        [--newest-commit SHA [--strict]]
+        [--quick] [--newest-commit SHA [--strict]]
 
 Exit status is 1 when a key page fails (see above for while a deploy waits).
 """
@@ -54,6 +60,9 @@ KEY_PAGES = [
     ("/goalie-status/", "Goalie status board"),
     ("/admin/login/", "Admin login"),
 ]
+# The pages a quick check loads (with one printable scoresheet and /healthz):
+# the ones the league needs every game night.
+GAME_NIGHT_PAGES = ("/", "/schedule/", "/roster/")
 SCORESHEET_LINK_RE = re.compile(r"^/roster/\d{4}-\d{2}-\d{2}$")
 HEALTH_PATH = "/healthz"
 
@@ -144,11 +153,14 @@ def check_site(
     attempts=3,
     deadline=None,
     clock=time.monotonic,
+    quick=False,
 ):
-    """Check every key page. Returns a list of (path, name, problem); problem
-    is None for a page that passed. Pages left when ``deadline`` (a
-    ``clock()`` value) has passed count as failed, so a site that times out
-    on every request still fails the run instead of running out the clock."""
+    """Check every key page, or with ``quick`` only the game-night pages (see
+    GAME_NIGHT_PAGES), one printable scoresheet and /healthz. Returns a list
+    of (path, name, problem); problem is None for a page that passed. Pages
+    left when ``deadline`` (a ``clock()`` value) has passed count as failed,
+    so a site that times out on every request still fails the run instead of
+    running out the clock."""
     today = today or datetime.date.today()
     results = []
     bodies = {}
@@ -162,10 +174,12 @@ def check_site(
         return body
 
     for path, name in KEY_PAGES:
+        if quick and path not in GAME_NIGHT_PAGES:
+            continue
         bodies[path] = check(path, name)
     for path in scoresheet_pages(bodies.get("/roster/"), today):
         check(path, "Printable scoresheet")
-    if bodies.get("/"):
+    if bodies.get("/") and not quick:
         for path in asset_paths(bodies["/"], crawler):
             check(path, "Home page file (CSS, JS, image)")
 
@@ -180,10 +194,18 @@ def check_site(
     return results
 
 
-def report(base_url, results, out=sys.stdout, summary_path=None, level="error"):
+def report(
+    base_url,
+    results,
+    out=sys.stdout,
+    summary_path=None,
+    level="error",
+    bytes_received=None,
+):
     """Print the results, add a GitHub annotation (``level`` is "error" or
     "warning") for each failure, and write a table to the run's summary page
-    when ``summary_path`` is set. Returns the number of failed pages."""
+    when ``summary_path`` is set. ``bytes_received`` (how much the check
+    downloaded) is printed when given. Returns the number of failed pages."""
     failures = [r for r in results if r[2]]
     for path, name, problem in results:
         mark = "FAIL" if problem else "ok  "
@@ -199,12 +221,16 @@ def report(base_url, results, out=sys.stdout, summary_path=None, level="error"):
         ]
         for path, name, problem in results:
             lines.append(f"| {name} | `{path}` | {problem or 'OK'} |")
+        if bytes_received is not None:
+            lines += ["", f"Downloaded {bytes_received / 1024:.0f} KB."]
         with open(summary_path, "a") as fh:
             fh.write("\n".join(lines) + "\n")
     if failures:
         print(f"\n{len(failures)} key page(s) failed on {base_url}", file=out)
     else:
         print(f"\nAll {len(results)} key pages OK on {base_url}", file=out)
+    if bytes_received is not None:
+        print(f"Downloaded {bytes_received / 1024:.0f} KB", file=out)
     return len(failures)
 
 
@@ -217,6 +243,11 @@ def main(
         "--newest-commit",
         help="the newest commit on main; broken pages only fail the run once "
         "it is live",
+    )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="check only the game-night pages and /healthz, to save bandwidth",
     )
     parser.add_argument(
         "--strict",
@@ -240,6 +271,7 @@ def main(
         per_pattern=1,
         max_pages=100,
         timeout=args.timeout,
+        accept_gzip=True,
     )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
 
@@ -270,6 +302,7 @@ def main(
         attempts=3 if blocking else 1,
         deadline=started + args.max_minutes * 60,
         clock=clock,
+        quick=args.quick,
     )
     failed = report(
         base_url,
@@ -277,6 +310,7 @@ def main(
         out=out,
         summary_path=summary,
         level="error" if blocking else "warning",
+        bytes_received=getattr(crawler, "bytes_received", None),
     )
     if not failed:
         return 0

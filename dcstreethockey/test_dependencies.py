@@ -47,6 +47,8 @@ INDIRECT_RUNTIME_PINS = {
     "boto3": "django-storages' S3 media backend imports it lazily and doesn't "
     "declare it as a dependency",
     "psycopg": "PostgreSQL driver loaded by Django's postgresql database backend",
+    "psycopg-pool": "Django's postgresql backend imports it for the connection "
+    "pool that settings/production.py turns on",
     "brotli": "WhiteNoise pre-compresses static files with it when installed",
     "uvicorn": "production web server, started by Procfile and render.yaml",
     "setuptools": "kept on a patched release for the build environment",

@@ -115,14 +115,30 @@ the HTTPS redirect (`SECURE_REDIRECT_EXEMPT`), because Render calls it over plai
 and counts a redirect as healthy. With the service's health check path in Render set to
 it, a deploy that comes up broken never replaces the running version.
 
-`.github/workflows/live-site-check.yml` runs `scripts/live_site_check.py` every 10
-minutes against the live site: the home page, schedule, print scoresheets page, one
-printable scoresheet and a few other key pages, the home page's static files and
-`/healthz`. It sends only GET requests. Keep the home page, schedule and print
+`.github/workflows/live-site-check.yml` runs `scripts/live_site_check.py` against the
+live site. Every 10 minutes a quick check (`--quick`) loads the home page, schedule,
+print scoresheets page, one printable scoresheet and `/healthz`; every 3 hours a full
+check adds a few other key pages and the home page's static files. It asks for gzip
+and prints how much it downloaded. It sends only GET requests. Every byte it
+downloads counts against the Render workspace's monthly bandwidth, shared by all of
+the workspace's sites: in December 2026 a full check every 10 minutes used about 1 MB
+a run, roughly the whole 5 GB monthly allowance on its own. Keep the quick check
+small. Keep the home page, schedule and print
 scoresheets in `KEY_PAGES`; the league needs them every game night. Render deploys a
 commit only once every GitHub check on it has passed, so the check never waits for a
 deploy, and a broken page only fails the run once the newest commit on main is live
 (failing earlier would stop Render deploying that commit, which may be the fix).
+
+### Database connections
+
+Production (`settings/production.py`) uses Django's psycopg connection pool
+(`OPTIONS["pool"]`, needs `psycopg-pool`) with `CONN_MAX_AGE = 0` and
+`CONN_HEALTH_CHECKS = True`. Under ASGI every request runs in its own thread, so
+persistent connections are never reused; without the pool every request and every
+Render health check opened a new TLS connection to a database with a tenth of a CPU,
+and on 31 Dec 2026 a burst of them took the database (and the site) down for about
+five minutes. Don't turn the pool off or raise `max_size` far: the database can only
+run a few queries at once.
 
 ### Performance tests
 

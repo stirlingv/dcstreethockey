@@ -1,10 +1,14 @@
 name: Live site check
 
-# Loads the key pages of the live site (home page, schedule, print
-# scoresheets and a printable scoresheet, plus a few others) every 10 minutes,
-# so a deploy that breaks one is caught within minutes of going live, and so
-# is a page that breaks later. It only reads the live site. A failure fails
-# the run, and GitHub emails you about failed runs.
+# Every 10 minutes a quick check loads the pages the league relies on every
+# game night (home page, schedule, print scoresheets and a printable
+# scoresheet) and /healthz, so a deploy that breaks one is caught within
+# minutes of going live, and so is a page that breaks later. Every 3 hours a
+# full check also loads the other key pages and the home page's stylesheets
+# and scripts. The split keeps the check's bandwidth down: every byte it
+# downloads counts against the Render workspace's monthly allowance, shared
+# by all of its sites (see scripts/live_site_check.py). It only reads the live
+# site. A failure fails the run, and GitHub emails you about failed runs.
 #
 # It runs on a timer rather than straight after each deploy on purpose: Render
 # deploys a commit only once every GitHub check on that commit has passed, and
@@ -13,12 +17,22 @@ name: Live site check
 # only fails the run once the newest commit on main is live (see
 # scripts/live_site_check.py).
 #
-# Run it by hand from the Actions tab ("Run workflow") to check the site now.
+# Run it by hand from the Actions tab ("Run workflow") to check the site now;
+# a run by hand is a full check unless you tick "quick".
 
 on:
   schedule:
+    # Quick check. The workflow tells the two schedules apart by this exact
+    # string, so change it below too if you change it here.
     - cron: '*/10 * * * *'
+    # Full check, at 5 past so it never lands on a quick check's minute.
+    - cron: '5 */3 * * *'
   workflow_dispatch:
+    inputs:
+      quick:
+        description: Check only the game-night pages and /healthz
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,4 +66,5 @@ jobs:
       run: |
         python scripts/live_site_check.py --base-url "$SITE_URL" \
           --newest-commit "$GITHUB_SHA" \
+          ${{ (github.event.schedule == '*/10 * * * *' || inputs.quick) && '--quick' || '' }} \
           ${{ github.event_name == 'workflow_dispatch' && '--strict' || '' }}
