@@ -387,4 +387,5 @@ Only run the `/commit` skill when the user explicitly asks to commit or push cha
 - `Team` requires `team_color` and `is_active` — both have no default in the model, so always supply them in test fixtures.
 - `Roster.save()` calls `full_clean()`, which enforces the one-primary-goalie-per-team constraint. Creating a second `is_primary_goalie=True` roster entry for the same team will raise `ValidationError`.
 - `MatchUp.clean()` rejects `goalie_status=2` (Sub Needed) when an explicit goalie is set. The view handles this by nulling out the goalie before saving.
+- Never give a model field choices or a default computed from today's date when the code loads (a list or a number): the migration state then changes on its own at New Year and `makemigrations --check` fails CI, which stops Render deploying. Pass a function, as `Season.year` does with `year_choices` and `current_year`.
 - Division integers map to display names: 1=Sunday D1, 2=Sunday D2, 3=Wednesday Draft, 4=Monday A, 5=Monday B.

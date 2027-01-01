@@ -8,9 +8,20 @@ import uuid
 
 from django.db.models import indexes
 
-YEAR_CHOICES = []
-for r in range(2000, (datetime.datetime.now().year + 2)):
-    YEAR_CHOICES.append((r, r))
+
+def year_choices():
+    """Every season year from 2000 to next year.
+
+    A function rather than a list worked out at import time, so migrations
+    store a reference to it instead of the list itself. With a list, every
+    New Year changed the field's choices and default, and on 1 Jan 2027
+    ``makemigrations --check`` failed in CI, which stopped Render deploying.
+    """
+    return [(year, year) for year in range(2000, datetime.date.today().year + 2)]
+
+
+def current_year():
+    return datetime.date.today().year
 
 
 class PlayerPhoto(models.Model):
@@ -113,7 +124,7 @@ class Season(models.Model):
         db_index=True, choices=SEASON_TYPE, null=True
     )
     year = models.IntegerField(
-        db_index=True, choices=YEAR_CHOICES, default=datetime.datetime.now().year
+        db_index=True, choices=year_choices, default=current_year
     )
     # Informational only. The site works out which season each division is
     # playing from the schedule (see leagues/seasons.py), so this flag is
