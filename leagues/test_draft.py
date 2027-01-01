@@ -5693,9 +5693,12 @@ class SignupShareAdminTests(DraftTestBase):
         self.assertNotIn("signup_share", resp.context)
 
     def test_start_signups_message_carries_the_full_link(self):
+        # confirm=1 answers the "are you sure?" step, which Spring of next
+        # year triggers whenever it isn't the season the calendar points to
+        # (from 1 January on), so the test passes on any date.
         resp = self.client.post(
             reverse("admin:leagues_draftsession_start_signups"),
-            {"season_type": 1, "year": self.season.year + 1},
+            {"season_type": 1, "year": self.season.year + 1, "confirm": "1"},
             follow=True,
         )
         season = Season.objects.get(season_type=1, year=self.season.year + 1)

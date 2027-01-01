@@ -8,8 +8,10 @@ from django.urls import reverse
 from django.test import TestCase
 from django.test.client import Client
 from django.utils.http import urlencode
+from unittest import mock
 
 from leagues.forms import MatchUpForm
+from leagues import models as league_models
 from leagues.models import Division, MatchUp, Player, Season, Stat, Team, Week
 
 
@@ -40,6 +42,39 @@ class TeamColorChoicesTest(TestCase):
         team.full_clean(
             validate_unique=False, exclude=["division", "season", "team_photo"]
         )
+
+
+class SeasonYearTest(TestCase):
+    """Season.year offers every year from 2000 to next year and defaults to
+    this year. Both are worked out when asked, not when the code loads, so
+    the migration state doesn't change at New Year. When they were a list and
+    a number, 1 Jan 2027 made ``makemigrations --check`` fail in CI, and
+    Render deploys nothing while CI is red."""
+
+    class NewYear(datetime.date):
+        @classmethod
+        def today(cls):
+            return cls(2031, 1, 1)
+
+    def test_field_stores_functions_not_values(self):
+        _, _, _, kwargs = Season._meta.get_field("year").deconstruct()
+        self.assertIs(kwargs["choices"], league_models.year_choices)
+        self.assertIs(kwargs["default"], league_models.current_year)
+
+    def test_choices_and_default_follow_the_calendar(self):
+        with mock.patch.object(league_models.datetime, "date", self.NewYear):
+            choices = league_models.year_choices()
+            self.assertEqual(choices[0], (2000, 2000))
+            self.assertEqual(choices[-1], (2032, 2032))
+            self.assertEqual(league_models.current_year(), 2031)
+
+    def test_no_migration_needed_in_a_later_year(self):
+        with mock.patch.object(league_models.datetime, "date", self.NewYear):
+            # Exits with status 1 if the models no longer match the migrations.
+            call_command("makemigrations", "--check", "--dry-run", verbosity=0)
+
+    def test_new_season_defaults_to_this_year(self):
+        self.assertEqual(Season().year, datetime.date.today().year)
 
 
 class MatchUpValidationTest(TestCase):
