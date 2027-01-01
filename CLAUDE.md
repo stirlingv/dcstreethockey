@@ -64,6 +64,7 @@ All tests must pass before committing. The pre-commit hook runs the full suite a
 | `requirements.txt` hygiene and security floors | `dcstreethockey/test_dependencies.py` |
 | Health check page (`dcstreethockey/health.py`) | `dcstreethockey/test_health.py` |
 | Live site check (`scripts/live_site_check.py`) | `dcstreethockey/test_live_site_check.py` |
+| Bandwidth budgets (page weight, static files, live check, `/healthz`) | `dcstreethockey/test_bandwidth.py` |
 
 ### PostgreSQL-specific queries in tests
 
@@ -128,6 +129,31 @@ scoresheets in `KEY_PAGES`; the league needs them every game night. Render deplo
 commit only once every GitHub check on it has passed, so the check never waits for a
 deploy, and a broken page only fails the run once the newest commit on main is live
 (failing earlier would stop Render deploying that commit, which may be the fix).
+
+### Bandwidth budgets
+
+The Render workspace's 5 GB of outbound bandwidth a month is shared by every
+site in it, and use past it is billed. `dcstreethockey/test_bandwidth.py`
+fails CI when a change would noticeably raise this site's share:
+
+- **Page weight**: each public page, gzip-compressed, on a test league the size
+  of one busy division (`build_busy_league()`). Most normal traffic is search
+  engine crawlers walking every team, player and game page.
+- **Static files**: the CSS, scripts, icons and background images every page
+  loads; no file in `static/` over 300 KB (put big photos on S3 as media); and
+  templates link static files with `{% static %}`, whose content-hashed names
+  browsers cache for a year. `{% get_static_prefix %}` or a hard-coded
+  `/static/` path gets a one-minute cache, so later visits download it again.
+  The links that were already written that way are listed in
+  `KNOWN_UNHASHED_LINKS`; don't add more.
+- **Live site check**: its cron schedules times what one run downloads, under
+  250 MB a month.
+- **`/healthz`**: Render calls it about half a million times a month, so its
+  JSON stays under 256 bytes.
+
+Each budget sits about 30% above the size when it was set. If a change really
+needs more, raise the budget in the same pull request with a comment saying
+why, as with the query-count ceilings.
 
 ### Database connections
 
